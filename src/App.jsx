@@ -1,0 +1,141 @@
+import React, { useState } from 'react';
+import { useApp } from './context/AppContext';
+import Sidebar from './components/layout/Sidebar';
+import Header from './components/layout/Header';
+import BottomNav from './components/layout/BottomNav';
+import NotifDrawer from './components/layout/NotifDrawer';
+import InstallPwaBar from './components/common/InstallPwaBar';
+import Modal from './components/common/Modal';
+import { STUDENT_GROUP_OPTIONS, SECTION_NUMBERS } from './utils/scheduleHelpers';
+import AuthPage from './pages/AuthPage';
+import HomePage from './pages/HomePage';
+import SchedulesPage from './pages/SchedulesPage';
+import SubjectPage from './pages/SubjectPage';
+import LessonReaderPage from './pages/LessonReaderPage';
+import ExamRunnerPage from './pages/ExamRunnerPage';
+import LeaderboardPage from './pages/LeaderboardPage';
+import ChatPage from './pages/ChatPage';
+import ProfilePage from './pages/ProfilePage';
+import AdminLayout from './pages/admin/AdminLayout';
+
+export default function App() {
+  const { state, updateState, currentUser, currentUserKey, isAdmin, activeTerm, view, toast, showToast, logout } = useApp();
+  const [pickGroup, setPickGroup] = useState('A');
+  const [pickSection, setPickSection] = useState('1');
+
+  const needsTermSection = Boolean(
+    currentUser &&
+    currentUser.role === 'student' &&
+    activeTerm?.id &&
+    !currentUser.termSections?.[activeTerm.id]
+  );
+
+  const saveTermSection = (e) => {
+    e.preventDefault();
+    if (!currentUserKey || !activeTerm?.id) return;
+    updateState((prev) => {
+      const u = prev.users[currentUserKey];
+      if (!u) return prev;
+      return {
+        ...prev,
+        users: {
+          ...prev.users,
+          [currentUserKey]: {
+            ...u,
+            termSections: { ...(u.termSections || {}), [activeTerm.id]: { group: pickGroup, section: pickSection } }
+          }
+        }
+      };
+    });
+    showToast(`تم حفظ مجموعتك (مجموعة ${pickGroup} — سكشن ${pickSection}) لهذا الترم ✓`, 'success');
+  };
+
+  return (
+    <>
+      {!currentUser ? (
+        <AuthPage />
+      ) : state.config?.maintenanceMode && !isAdmin ? (
+        <div className="min-h-screen flex items-center justify-center p-6 bg-gradient-to-br from-[#081115] via-[#0e1d23] to-[#081115] text-white">
+          <div className="glass-card glass-glow rounded-3xl p-8 max-w-md w-full text-center space-y-4">
+            <div className="text-5xl">🚧</div>
+            <h1 className="text-2xl font-black text-kh-gold">المنصة في وضع الصيانة والتحديث</h1>
+            <p className="text-xs font-bold text-slate-300 leading-relaxed">
+              نقوم حالياً بتحديث {state.config?.platformName || 'KH EXAM'} وإضافة محتوى جديد لضمان أفضل تجربة لك. سنعود خلال دقائق!
+            </p>
+            <div className="flex items-center justify-center gap-2 pt-2">
+              <button type="button" onClick={() => window.location.reload()} className="px-4 py-2 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">تحديث الصفحة ↻</button>
+              <button type="button" onClick={logout} className="px-4 py-2 rounded-xl bg-rose-500/20 text-rose-400 text-xs font-black">تسجيل الخروج</button>
+            </div>
+          </div>
+        </div>
+      ) : view === 'lesson' ? (
+        <LessonReaderPage />
+      ) : (
+        <div className="min-h-screen flex bg-slate-50 dark:bg-kh-bg text-slate-900 dark:text-slate-100">
+          <Sidebar />
+          <div className="flex-1 flex flex-col min-w-0">
+            {state.config?.maintenanceMode && isAdmin && (
+              <div className="bg-rose-600 text-white px-4 py-1.5 text-center text-xs font-black">
+                🚧 وضع الصيانة مفعّل حالياً (المنصة مغلقة عن الطلاب ومفتوحة للإدارة فقط)
+              </div>
+            )}
+            {state.config?.urgentBanner && (
+              <div className="bg-amber-500 text-[#0c171b] px-4 py-2 text-center text-xs font-black">
+                📢 {state.config.urgentBanner}
+              </div>
+            )}
+            <Header />
+            <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 pb-24 lg:pb-8">
+              {view === 'home' && <HomePage />}
+              {view === 'schedules' && <SchedulesPage />}
+              {view === 'subject' && <SubjectPage />}
+              {view === 'exam' && <ExamRunnerPage />}
+              {view === 'leaderboard' && <LeaderboardPage />}
+              {view === 'chat' && <ChatPage />}
+              {view === 'profile' && <ProfilePage />}
+              {view === 'admin' && <AdminLayout />}
+            </main>
+            <footer className="hidden lg:flex items-center justify-between px-6 py-3 border-t border-slate-200 dark:border-[#1c3037] text-[11px] font-bold text-slate-400">
+              <span>{state.config?.texts?.footerBrand || state.config?.platformName || 'KH EXAM'}</span>
+              <span>{state.config?.texts?.footerCopyright || '© KH'}</span>
+            </footer>
+            <BottomNav />
+          </div>
+          <NotifDrawer />
+        </div>
+      )}
+
+      {/* Automatic Term-Start Prompt: asks student for Group (A/B) & Section (1-20) on any new term */}
+      <Modal open={needsTermSection} onClose={() => {}} title={`🎓 حدد مجموعتك والسكشن — ${activeTerm?.title || ''}`}>
+        <form onSubmit={saveTermSection} className="space-y-4 text-xs">
+          <p className="font-bold text-slate-400">
+            لكي يظهر لك جدول محاضراتك وسكاشنك الخاصة بك فقط بدقة في هذا الترم (ويمكنك تعديلها في أي وقت من ملفك الشخصي):
+          </p>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-black text-kh-accent mb-1">المجموعة</label>
+              <select value={pickGroup} onChange={(e) => setPickGroup(e.target.value)} className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-kh-accent/40 font-bold">
+                {STUDENT_GROUP_OPTIONS.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block font-black text-kh-gold mb-1">رقم السكشن</label>
+              <select value={pickSection} onChange={(e) => setPickSection(e.target.value)} className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/40 font-bold">
+                {SECTION_NUMBERS.map((n) => <option key={n} value={n}>سكشن {n}</option>)}
+              </select>
+            </div>
+          </div>
+          <button type="submit" className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-sm font-black">حفظ وعرض جدولي الخاص ✓</button>
+        </form>
+      </Modal>
+
+      <InstallPwaBar />
+
+      {toast && (
+        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-[100] px-4 py-2.5 rounded-2xl bg-[#0e1b20] text-white border border-kh-accent/50 shadow-2xl text-xs font-black animate-fade">
+          {toast.message}
+        </div>
+      )}
+    </>
+  );
+}

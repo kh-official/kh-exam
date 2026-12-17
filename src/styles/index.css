@@ -1,0 +1,62 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html, body, #root {
+    overflow-x: hidden;
+    max-width: 100%;
+    font-family: 'Cairo', Tahoma, Arial, sans-serif;
+  }
+}
+
+.glass-card {
+  @apply bg-white/90 dark:bg-[#112128]/90 backdrop-blur-md border border-slate-200/80 dark:border-[#213840] shadow-sm;
+}
+
+.glass-glow {
+  box-shadow: 0 0 32px rgba(78, 173, 138, 0.08);
+}
+
+.custom-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.custom-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.custom-scroll::-webkit-scrollbar-thumb {
+  background: rgba(78, 173, 138, 0.35);
+  border-radius: 9999px;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.animate-fade {
+  animation: fadeIn 0.22s ease-out both;
+}
+
+/* Visible non-blocking Student Watermark */
+.kh-watermark-layer {
+  pointer-events: none;
+  user-select: none;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  z-index: 15;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 2.5rem;
+  align-content: space-around;
+  justify-items: center;
+  opacity: 0.13;
+}
+.kh-watermark-item {
+  transform: rotate(-24deg);
+  font-weight: 900;
+  font-size: 0.78rem;
+  white-space: nowrap;
+  color: #4ead8a;
+}

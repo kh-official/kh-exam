@@ -1,0 +1,727 @@
+import React, { useState, useEffect } from 'react';
+import { Plus, Trash2, CalendarPlus, Ban, CheckCircle2, Link2, CalendarRange } from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import Modal from '../../components/common/Modal';
+import { ARABIC_DAYS, SCHEDULE_TYPES, formatTime12h } from '../../utils/formatters';
+import {
+  GROUP_OPTIONS, DOUBLE_SECTION_OPTIONS, SESSION_KINDS, ENTRY_TYPES, AGENDA_MILESTONES,
+  getWeekStartSaturday, getNextWeekStartSaturday, formatWeekRangeAr, formatLectureAudience, generateQuizScheduleFromTimetable
+} from '../../utils/scheduleHelpers';
+import { uid } from '../../utils/crypto';
+
+export default function AdminSchedulesTab() {
+  const { state, updateState, activeTerm, activeTermSubjects, addNotification, showToast } = useApp();
+  const [subTab, setSubTab] = useState('lectures'); // lectures | exam_sched | agenda | daily
+  const [filterGroup, setFilterGroup] = useState('all');
+
+  const thisSat = getWeekStartSaturday();
+  const nextSat = getNextWeekStartSaturday();
+
+  // Official Exam Schedule Form (No Hall — uses Ibn Al-Haytham link)
+  const [eType, setEType] = useState('quiz1');
+  const [eSub, setESub] = useState(activeTermSubjects[0]?.id || '');
+  const [eDate, setEDate] = useState(new Date().toISOString().slice(0, 10));
+  const [eTime, setETime] = useState('10:00');
+  const [eNotes, setENotes] = useState('');
+  const [ibnUrl, setIbnUrl] = useState(state.config?.ibnAlHaythamUrl || '');
+  const [qAutoType, setQAutoType] = useState('quiz1');
+  const [qAutoWeek, setQAutoWeek] = useState(nextSat);
+  const [qAutoGroup, setQAutoGroup] = useState('all');
+  const [qSyllabusMap, setQSyllabusMap] = useState({});
+
+  // Auto-pull quiz week start date from Academic Agenda (quiz1Start -> quiz1 & quiz1_sec, quiz2Start -> quiz2 & quiz2_sec)
+  useEffect(() => {
+    const ag = state.academicAgenda?.[activeTerm?.id] || {};
+    if ((qAutoType === 'quiz1' || qAutoType === 'quiz1_sec') && ag.quiz1Start) {
+      setQAutoWeek(ag.quiz1Start);
+    } else if ((qAutoType === 'quiz2' || qAutoType === 'quiz2_sec') && ag.quiz2Start) {
+      setQAutoWeek(ag.quiz2Start);
+    }
+  }, [qAutoType, activeTerm?.id, state.academicAgenda]);
+
+  // Auto-pull manual exam schedule date from Academic Agenda when selecting midterm/practical/makeup/final
+  useEffect(() => {
+    const ag = state.academicAgenda?.[activeTerm?.id] || {};
+    const map = {
+      quiz1: ag.quiz1Start, quiz1_sec: ag.quiz1Start,
+      quiz2: ag.quiz2Start, quiz2_sec: ag.quiz2Start,
+      midterm: ag.midtermStart, practical: ag.practicalStart,
+      makeup: ag.carryoverStart, final: ag.finalStart
+    };
+    if (map[eType]) setEDate(map[eType]);
+  }, [eType, activeTerm?.id, state.academicAgenda]);
+
+  // Academic Term Agenda state (always dynamically synced to activeTerm!)
+  const existingAgenda = state.academicAgenda?.[activeTerm?.id] || {};
+  const [agendaForm, setAgendaForm] = useState(() => {
+    const init = {};
+    AGENDA_MILESTONES.forEach((m) => { init[m.key] = existingAgenda[m.key] || ''; });
+    init.notes = existingAgenda.notes || '';
+    return init;
+  });
+
+  useEffect(() => {
+    const ag = state.academicAgenda?.[activeTerm?.id] || {};
+    const init = {};
+    AGENDA_MILESTONES.forEach((m) => { init[m.key] = ag[m.key] || ''; });
+    init.notes = ag.notes || '';
+    setAgendaForm(init);
+    if (activeTermSubjects[0]?.id) {
+      setESub((prev) => (activeTermSubjects.some((x) => x.id === prev) ? prev : activeTermSubjects[0].id));
+      setLSub((prev) => (activeTermSubjects.some((x) => x.id === prev) ? prev : activeTermSubjects[0].id));
+    }
+  }, [activeTerm?.id]);
+
+  // Lecture / Section Schedule Form (Separate Groups A/B/C + Paired Double Sections 1&2 .. 19&20)
+  const [lDay, setLDay] = useState(6);
+  const [lSub, setLSub] = useState(activeTermSubjects[0]?.id || '');
+  const [lKind, setLKind] = useState('lecture'); // lecture | section
+  const [lEntryType, setLEntryType] = useState('regular');
+  const [lWeekTarget, setLWeekTarget] = useState(nextSat);
+  const [lGroup, setLGroup] = useState('A');
+  const [lSection, setLSection] = useState('1-2');
+  const [lHall, setLHall] = useState('');
+  const [lDoc, setLDoc] = useState('');
+  const [lStart, setLStart] = useState('09:00');
+  const [lEnd, setLEnd] = useState('11:00');
+  const [lStatus, setLStatus] = useState('normal');
+  const [lNote, setLNote] = useState('');
+
+  // Quick Makeup Modal
+  const [makeupSource, setMakeupSource] = useState(null);
+  const [mDay, setMDay] = useState(6);
+  const [mWeekTarget, setMWeekTarget] = useState(nextSat);
+  const [mStart, setMStart] = useState('10:00');
+  const [mEnd, setMEnd] = useState('12:00');
+  const [mHall, setMHall] = useState('');
+  const [mDoc, setMDoc] = useState('');
+  const [mNote, setMNote] = useState('');
+
+  // Daily Study Plan Form + Direct Auto-Schedule Exam Drop for Today
+  const [pTitle, setPTitle] = useState('');
+  const [pItemsText, setPItemsText] = useState('');
+  const [pDropNote, setPDropNote] = useState('');
+  const [pSchedExamId, setPSchedExamId] = useState('');
+  const [pSchedTime, setPSchedTime] = useState('20:00');
+
+  const saveIbnUrl = (e) => {
+    e.preventDefault();
+    updateState((prev) => ({ ...prev, config: { ...prev.config, ibnAlHaythamUrl: ibnUrl.trim() } }));
+    showToast('تم حفظ رابط نظام ابن الهيثم — سيظهر تلقائياً للطلاب مع جداول الامتحانات ✓', 'success');
+  };
+
+  const handleGenerateQuizFromTimetable = (e) => {
+    e.preventDefault();
+    const generated = generateQuizScheduleFromTimetable({
+      lecturesSchedule: state.lecturesSchedule || [],
+      termId: activeTerm.id,
+      scheduleType: qAutoType,
+      weekStartDate: qAutoWeek,
+      groupFilter: qAutoGroup,
+      syllabusBySubject: qSyllabusMap,
+      idFactory: () => uid('esch')
+    });
+    if (!generated.length) {
+      return showToast(
+        qAutoType.endsWith('_sec')
+          ? 'لا توجد سكاشن مضافة في جدول الأسبوع بعد — أضف السكاشن أولاً في تبويب المحاضرات والسكاشن'
+          : 'لا توجد محاضرات مضافة في جدول الأسبوع بعد — أضف المحاضرات أولاً في تبويب المحاضرات والسكاشن',
+        'warning'
+      );
+    }
+    updateState((prev) => {
+      // Remove previous auto-generated entries for the same quiz type & group scope to prevent duplicates
+      const kept = (prev.examSchedules || []).filter((x) => {
+        if (x.termId !== activeTerm.id || x.scheduleType !== qAutoType || !x.generatedFromTimetable) return true;
+        if (qAutoGroup !== 'all' && x.group !== qAutoGroup) return true;
+        return false;
+      });
+      return { ...prev, examSchedules: [...kept, ...generated] };
+    });
+    const typeLbl = SCHEDULE_TYPES.find((t) => t.id === qAutoType)?.label || 'الكويز';
+    addNotification({
+      title: `⚡ نزل جدول ${typeLbl} تلقائياً!`,
+      message: `تم توليد ${generated.length} موعداً حسب جدول محاضراتك/سكاشنك — افتح مركز الجداول لمعرفة مواعيدك والمقرر المطلوب.`
+    });
+    showToast(`تم توليد ${generated.length} موعداً لـ ${typeLbl} تلقائياً من الجدول الأسبوعي ✓`, 'success');
+  };
+
+  const addExamSchedule = (e) => {
+    e.preventDefault();
+    if (!eSub || !eDate) return;
+    const rec = { id: uid('esch'), termId: activeTerm.id, scheduleType: eType, subjectId: eSub, examDate: eDate, examTime: eTime, syllabusNotes: eNotes.trim() };
+    updateState((prev) => ({ ...prev, examSchedules: [...(prev.examSchedules || []), rec] }));
+    const subName = state.subjects.find((s) => s.id === eSub)?.name || '';
+    const typeLbl = SCHEDULE_TYPES.find((t) => t.id === eType)?.label || '';
+    addNotification({ title: `🗓️ تحديث جدول الامتحانات (${typeLbl})`, message: `موعد ${typeLbl} لمادة ${subName} بتاريخ ${eDate} — راجع نظام ابن الهيثم لمعرفة مكان اللجنة.` });
+    setENotes('');
+    showToast('تمت إضافة الموعد لجدول الامتحانات وإشعار الطلاب ✓', 'success');
+  };
+
+  const saveAcademicAgenda = (e) => {
+    e.preventDefault();
+    if (!activeTerm?.id) return;
+    let autoCount = 0;
+    updateState((prev) => {
+      let nextExamSchedules = [...(prev.examSchedules || [])];
+      const syncQuizPair = (startDate, lecType, secType) => {
+        if (!startDate) return;
+        [lecType, secType].forEach((qType) => {
+          // Preserve any existing syllabus notes per subject
+          const prevNotes = {};
+          nextExamSchedules
+            .filter((x) => x.termId === activeTerm.id && x.scheduleType === qType && x.syllabusNotes)
+            .forEach((x) => { prevNotes[x.subjectId] = x.syllabusNotes; });
+          const gen = generateQuizScheduleFromTimetable({
+            lecturesSchedule: prev.lecturesSchedule || [],
+            termId: activeTerm.id,
+            scheduleType: qType,
+            weekStartDate: startDate,
+            groupFilter: 'all',
+            syllabusBySubject: { ...prevNotes, ...qSyllabusMap },
+            idFactory: () => uid('esch')
+          });
+          if (gen.length > 0) {
+            nextExamSchedules = nextExamSchedules.filter((x) => !(x.termId === activeTerm.id && x.scheduleType === qType && x.generatedFromTimetable));
+            nextExamSchedules = [...nextExamSchedules, ...gen];
+            autoCount += gen.length;
+          }
+        });
+      };
+      syncQuizPair(agendaForm.quiz1Start, 'quiz1', 'quiz1_sec');
+      syncQuizPair(agendaForm.quiz2Start, 'quiz2', 'quiz2_sec');
+
+      return {
+        ...prev,
+        examSchedules: nextExamSchedules,
+        academicAgenda: { ...(prev.academicAgenda || {}), [activeTerm.id]: { ...agendaForm, updatedAt: new Date().toISOString() } }
+      };
+    });
+    addNotification({
+      title: `📅 تحديث الأجندة الأكاديمية — ${activeTerm.title}`,
+      message: autoCount > 0
+        ? `تم تحديث الأجندة وتوزيع ${autoCount} موعد كويز (محاضرات وسكاشن) تلقائياً في جدول الامتحانات!`
+        : 'تم تحديث مواعيد بداية ونهاية الترم والكويزات والميدتيرم والفاينل في قسم الجداول.'
+    });
+    showToast(
+      autoCount > 0
+        ? `تم حفظ الأجندة وتوزيع ${autoCount} موعد كويز تلقائياً على جدول المحاضرات والسكاشن ✓`
+        : 'تم حفظ الأجندة الأكاديمية وربط تواريخها بجداول الامتحانات ✓',
+      'success'
+    );
+  };
+
+  const addLecture = (e) => {
+    e.preventDefault();
+    if (!lSub) return;
+    const rec = {
+      id: uid('lec'),
+      termId: activeTerm.id,
+      dayOfWeek: Number(lDay),
+      subjectId: lSub,
+      sessionKind: lKind,
+      entryType: lEntryType,
+      targetWeekStart: lEntryType === 'regular' ? '' : lWeekTarget,
+      group: lGroup,
+      section: lKind === 'section' ? lSection : 'group_all',
+      lectureHall: lHall.trim(),
+      doctorName: lDoc.trim(),
+      startTime: lStart,
+      endTime: lEnd,
+      status: lStatus,
+      urgentNote: lNote.trim()
+    };
+    updateState((prev) => ({ ...prev, lecturesSchedule: [...(prev.lecturesSchedule || []), rec] }));
+    if (lEntryType !== 'regular') {
+      const subName = state.subjects.find((s) => s.id === lSub)?.name || '';
+      const kindLbl = lEntryType === 'makeup' ? 'محاضرة تعويضية' : 'محاضرة إضافية';
+      addNotification({
+        title: `📅 ${kindLbl} — ${subName}`,
+        message: `${ARABIC_DAYS[Number(lDay)]} من ${formatTime12h(lStart)} إلى ${formatTime12h(lEnd)} (${formatLectureAudience(rec)})${lHall ? ` • ${lHall}` : ''}`
+      });
+    }
+    setLHall(''); setLDoc(''); setLNote(''); setLStatus('normal');
+    showToast('تمت إضافة الموعد إلى جدول الأسبوع بنجاح ✓', 'success');
+  };
+
+  const toggleCancelLecture = (lec) => {
+    const nextStatus = lec.status === 'canceled' ? 'normal' : 'canceled';
+    updateState((prev) => ({
+      ...prev,
+      lecturesSchedule: prev.lecturesSchedule.map((x) => (x.id === lec.id ? { ...x, status: nextStatus } : x))
+    }));
+    const subName = state.subjects.find((s) => s.id === lec.subjectId)?.name || '';
+    if (nextStatus === 'canceled') {
+      addNotification({
+        title: `⛔ إلغاء ${lec.sessionKind === 'section' ? 'سكشن' : 'محاضرة'} — ${subName}`,
+        message: `تم إلغاء موعد يوم ${ARABIC_DAYS[lec.dayOfWeek]} (${formatTime12h(lec.startTime)}) — ${formatLectureAudience(lec)}.`
+      });
+    }
+    showToast(nextStatus === 'canceled' ? 'تم تحديد الموعد كملغي وإشعار الطلاب ✓' : 'تمت إعادة تفعيل الموعد ✓', 'info');
+  };
+
+  const openMakeupModal = (lec) => {
+    setMakeupSource(lec);
+    setMDay(lec.dayOfWeek);
+    setMWeekTarget(nextSat);
+    setMStart(lec.startTime || '10:00');
+    setMEnd(lec.endTime || '12:00');
+    setMHall(lec.lectureHall || '');
+    setMDoc(lec.doctorName || '');
+    setMNote(`تعويض عن موعد ${ARABIC_DAYS[lec.dayOfWeek]}`);
+  };
+
+  const saveMakeupLecture = (e) => {
+    e.preventDefault();
+    if (!makeupSource) return;
+    const rec = {
+      id: uid('lec'),
+      termId: activeTerm.id,
+      dayOfWeek: Number(mDay),
+      subjectId: makeupSource.subjectId,
+      sessionKind: makeupSource.sessionKind || 'lecture',
+      entryType: 'makeup',
+      targetWeekStart: mWeekTarget,
+      group: makeupSource.group || 'A',
+      section: makeupSource.section || 'group_all',
+      lectureHall: mHall.trim(),
+      doctorName: mDoc.trim(),
+      startTime: mStart,
+      endTime: mEnd,
+      status: 'normal',
+      urgentNote: mNote.trim()
+    };
+    updateState((prev) => ({ ...prev, lecturesSchedule: [...(prev.lecturesSchedule || []), rec] }));
+    const subName = state.subjects.find((s) => s.id === rec.subjectId)?.name || '';
+    addNotification({
+      title: `🟠 محاضرة تعويضية — ${subName}`,
+      message: `تظهر بداية من أسبوع (${formatWeekRangeAr(mWeekTarget)}): يوم ${ARABIC_DAYS[rec.dayOfWeek]} من ${formatTime12h(rec.startTime)} إلى ${formatTime12h(rec.endTime)} • ${mHall || 'المدرج المحدد'}.`
+    });
+    setMakeupSource(null);
+    showToast('تمت جدولة المحاضرة التعويضية وإرسال إشعار للطلاب ✓', 'success');
+  };
+
+  const nowDt = new Date();
+  const todayLocalIso = `${nowDt.getFullYear()}-${String(nowDt.getMonth() + 1).padStart(2, '0')}-${String(nowDt.getDate()).padStart(2, '0')}`;
+  const activeTermSubIds = new Set(activeTermSubjects.map((x) => x.id));
+  const activeTermExams = (state.exams || []).filter((ex) => activeTermSubIds.has(ex.subjectId));
+  const todayAutoExams = activeTermExams.filter((ex) => ex.publishAt && ex.publishAt.slice(0, 10) === todayLocalIso);
+
+  const saveDailyPlan = (e) => {
+    e.preventDefault();
+    if (!pTitle.trim()) return;
+    const items = pItemsText.split('\n').map((line) => line.trim()).filter(Boolean);
+    const rec = { id: uid('plan'), termId: activeTerm.id, planDate: todayLocalIso, title: pTitle.trim(), items, examDropNote: pDropNote.trim() };
+    updateState((prev) => {
+      let nextExams = prev.exams;
+      if (pSchedExamId && pSchedTime) {
+        const dropIso = `${todayLocalIso}T${pSchedTime}`;
+        nextExams = (prev.exams || []).map((ex) => (ex.id === pSchedExamId ? { ...ex, publishAt: dropIso, published: false } : ex));
+      }
+      return { ...prev, exams: nextExams, dailyStudyPlans: [rec, ...(prev.dailyStudyPlans || [])] };
+    });
+    const chosenExam = activeTermExams.find((ex) => ex.id === pSchedExamId);
+    addNotification({
+      title: '✨ خطة مذاكرة اليوم جاهزة!',
+      message: chosenExam ? `${pTitle.trim()} — ينزل امتحان «${chosenExam.title}» تلقائياً اليوم الساعة ${formatTime12h(pSchedTime)}` : pTitle.trim()
+    });
+    setPTitle(''); setPItemsText(''); setPDropNote(''); setPSchedExamId('');
+    showToast('تم نشر خطة اليوم وجدولة نزول الامتحان تلقائياً ✓', 'success');
+  };
+
+  const termExamSchedules = (state.examSchedules || []).filter((s) => s.termId === activeTerm?.id);
+  const termLectures = (state.lecturesSchedule || [])
+    .filter((l) => l.termId === activeTerm?.id)
+    .filter((l) => filterGroup === 'all' || l.group === filterGroup);
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap gap-2">
+        <button type="button" onClick={() => setSubTab('lectures')} className={`px-4 py-2 rounded-xl text-xs font-black ${subTab === 'lectures' ? 'bg-kh-accent text-[#0c171b]' : 'glass-card text-slate-400'}`}>🏫 جدول المحاضرات والسكاشن</button>
+        <button type="button" onClick={() => setSubTab('exam_sched')} className={`px-4 py-2 rounded-xl text-xs font-black ${subTab === 'exam_sched' ? 'bg-kh-gold text-[#0c171b]' : 'glass-card text-slate-400'}`}>🗓️ جداول الامتحانات + ابن الهيثم</button>
+        <button type="button" onClick={() => setSubTab('agenda')} className={`px-4 py-2 rounded-xl text-xs font-black ${subTab === 'agenda' ? 'bg-sky-400 text-[#0c171b]' : 'glass-card text-slate-400'}`}>📅 الأجندة الأكاديمية للترم</button>
+        <button type="button" onClick={() => setSubTab('daily')} className={`px-4 py-2 rounded-xl text-xs font-black ${subTab === 'daily' ? 'bg-emerald-400 text-[#0c171b]' : 'glass-card text-slate-400'}`}>✨ جدول مذاكرة اليوم</button>
+      </div>
+
+      {subTab === 'lectures' && (
+        <div className="space-y-4">
+          <form onSubmit={addLecture} className="glass-card rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div>
+              <label className="block text-[11px] font-black text-kh-accent mb-1">تصنيف الموعد</label>
+              <select value={lEntryType} onChange={(e) => setLEntryType(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-kh-accent/40 text-xs font-bold">
+                {ENTRY_TYPES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-black text-slate-400 mb-1">نوع الحصة</label>
+              <select value={lKind} onChange={(e) => setLKind(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold">
+                {SESSION_KINDS.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-black text-kh-gold mb-1">المجموعة (منفصلة)</label>
+              <select value={lGroup} onChange={(e) => setLGroup(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/40 text-xs font-bold">
+                {GROUP_OPTIONS.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-black text-kh-gold mb-1">
+                {lKind === 'section' ? 'السكشن المزدوج المستهدف' : 'نطاق المحاضرة'}
+              </label>
+              {lKind === 'section' ? (
+                <select value={lSection} onChange={(e) => setLSection(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/40 text-xs font-bold">
+                  {DOUBLE_SECTION_OPTIONS.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
+                </select>
+              ) : (
+                <div className="w-full px-3 py-2 rounded-xl bg-slate-100/60 dark:bg-[#0d181c]/60 border border-slate-200 dark:border-[#243d46] text-xs font-bold text-slate-400">
+                  تظهر لطلاب {GROUP_OPTIONS.find((g) => g.id === lGroup)?.label} فقط
+                </div>
+              )}
+            </div>
+
+            {lEntryType !== 'regular' && (
+              <div className="sm:col-span-2 lg:col-span-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-black text-kh-gold">
+                  📆 اختر الأسبوع الذي تظهر فيه الـ {lEntryType === 'makeup' ? 'محاضرة التعويضية' : 'محاضرة الإضافية'} (بداية من يوم السبت):
+                </div>
+                <select value={lWeekTarget} onChange={(e) => setLWeekTarget(e.target.value)} className="px-3 py-2 rounded-xl bg-white dark:bg-[#0d181c] border border-amber-500/40 text-xs font-black">
+                  <option value={thisSat}>الأسبوع الحالي ({formatWeekRangeAr(thisSat)})</option>
+                  <option value={nextSat}>الأسبوع القادم ({formatWeekRangeAr(nextSat)})</option>
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[11px] font-black text-slate-400 mb-1">اليوم</label>
+              <select value={lDay} onChange={(e) => setLDay(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold">
+                {ARABIC_DAYS.map((d, i) => <option key={i} value={i}>{d}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-black text-slate-400 mb-1">المادة الدراسية</label>
+              <select value={lSub} onChange={(e) => setLSub(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold">
+                {activeTermSubjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-black text-kh-accent mb-1">⏰ وقت البداية (من)</label>
+              <input type="time" value={lStart} onChange={(e) => setLStart(e.target.value)} required className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-kh-accent/40 text-xs font-bold" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-black text-kh-gold mb-1">⏰ وقت النهاية (إلى)</label>
+              <input type="time" value={lEnd} onChange={(e) => setLEnd(e.target.value)} required className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/40 text-xs font-bold" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-black text-slate-400 mb-1">اسم المدرج / القاعة</label>
+              <input value={lHall} onChange={(e) => setLHall(e.target.value)} placeholder="مثلاً: مدرج 3 — مبنى التجارة" className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-black text-slate-400 mb-1">اسم الدكتور / المعيد</label>
+              <input value={lDoc} onChange={(e) => setLDoc(e.target.value)} placeholder="مثلاً: د. خيري حاسم" className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-black text-slate-400 mb-1">حالة الموعد</label>
+              <select value={lStatus} onChange={(e) => setLStatus(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold">
+                <option value="normal">عادية (في موعدها)</option>
+                <option value="moved">تم تغيير المدرج / الموعد</option>
+                <option value="canceled">ملغاة</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-black text-slate-400 mb-1">ملاحظة عاجلة (اختياري)</label>
+              <input value={lNote} onChange={(e) => setLNote(e.target.value)} placeholder="مثلاً: تم نقلها لمدرج 5" className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+            </div>
+            <button type="submit" className="sm:col-span-2 lg:col-span-4 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">
+              + إضافة إلى جدول الأسبوع ✓
+            </button>
+          </form>
+
+          {/* Admin Filter Bar */}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-black text-slate-400">تصفية العرض:</span>
+            <button type="button" onClick={() => setFilterGroup('all')} className={`px-3 py-1.5 rounded-xl text-xs font-black ${filterGroup === 'all' ? 'bg-kh-accent text-[#0c171b]' : 'glass-card text-slate-400'}`}>الكل</button>
+            {GROUP_OPTIONS.map((g) => (
+              <button key={g.id} type="button" onClick={() => setFilterGroup(g.id)} className={`px-3 py-1.5 rounded-xl text-xs font-black ${filterGroup === g.id ? 'bg-kh-gold text-[#0c171b]' : 'glass-card text-slate-400'}`}>
+                {g.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="space-y-2">
+            {termLectures.map((lec) => {
+              const eType = lec.entryType || 'regular';
+              return (
+                <div key={lec.id} className={`glass-card rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2 ${lec.status === 'canceled' ? 'border border-rose-500/40 bg-rose-500/5' : ''}`}>
+                  <div className="text-xs font-bold space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <strong className="text-kh-accent">{ARABIC_DAYS[lec.dayOfWeek]}</strong>
+                      <span className="px-2 py-0.5 rounded-md bg-slate-200 dark:bg-[#192d35] text-[10px] font-black">{lec.sessionKind === 'section' ? 'سكشن' : 'محاضرة'}</span>
+                      <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-kh-gold text-[10px] font-black">{formatLectureAudience(lec)}</span>
+                      {eType === 'makeup' && <span className="px-2 py-0.5 rounded-md bg-orange-500/20 text-orange-400 text-[10px] font-black">🟠 تعويضية ({formatWeekRangeAr(lec.targetWeekStart)})</span>}
+                      {eType === 'extra' && <span className="px-2 py-0.5 rounded-md bg-purple-500/20 text-purple-300 text-[10px] font-black">🟣 إضافية ({formatWeekRangeAr(lec.targetWeekStart)})</span>}
+                      {lec.status === 'canceled' && <span className="px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-400 text-[10px] font-black">⛔ ملغية</span>}
+                    </div>
+                    <div>
+                      {state.subjects.find((s) => s.id === lec.subjectId)?.name} | من <strong>{formatTime12h(lec.startTime)}</strong> إلى <strong>{formatTime12h(lec.endTime)}</strong>
+                      {lec.lectureHall ? ` • ${lec.lectureHall}` : ''} {lec.doctorName ? ` • ${lec.doctorName}` : ''}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button type="button" onClick={() => toggleCancelLecture(lec)} className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black inline-flex items-center gap-1 ${lec.status === 'canceled' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'}`}>
+                      {lec.status === 'canceled' ? <><CheckCircle2 className="w-3.5 h-3.5" /><span>إعادة تفعيل</span></> : <><Ban className="w-3.5 h-3.5" /><span>ملغية</span></>}
+                    </button>
+                    {eType === 'regular' && (
+                      <button type="button" onClick={() => openMakeupModal(lec)} className="px-2.5 py-1.5 rounded-xl bg-orange-500/15 text-orange-400 text-[11px] font-black inline-flex items-center gap-1">
+                        <CalendarPlus className="w-3.5 h-3.5" /><span>تعويضية</span>
+                      </button>
+                    )}
+                    <button type="button" onClick={() => updateState((p) => ({ ...p, lecturesSchedule: p.lecturesSchedule.filter((x) => x.id !== lec.id) }))} className="p-1.5 rounded-xl bg-rose-500/15 text-rose-400">
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {subTab === 'exam_sched' && (
+        <div className="space-y-4">
+          {/* Ibn Al-Haytham Portal Link Box */}
+          <form onSubmit={saveIbnUrl} className="glass-card rounded-2xl p-4 border border-sky-500/35 flex flex-wrap items-end gap-3">
+            <div className="flex-1 min-w-[220px]">
+              <label className="block text-[11px] font-black text-sky-400 mb-1 flex items-center gap-1">
+                <Link2 className="w-3.5 h-3.5" /><span>رابط نظام ابن الهيثم (يظهر للطلاب تلقائياً مع رسالة معرفة مكان اللجنة)</span>
+              </label>
+              <input value={ibnUrl} onChange={(e) => setIbnUrl(e.target.value)} dir="ltr" placeholder="https://myu.mans.edu.eg/..." className="w-full px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-sky-500/40 text-xs font-latin" />
+            </div>
+            <button type="submit" className="px-5 py-2 rounded-xl bg-sky-500 text-white text-xs font-black">حفظ رابط ابن الهيثم ✓</button>
+          </form>
+
+          {/* Smart Auto-Quiz Generator from Weekly Lectures / Sections */}
+          <form onSubmit={handleGenerateQuizFromTimetable} className="glass-card rounded-2xl p-5 border border-kh-accent/40 space-y-4">
+            <div>
+              <div className="font-black text-sm text-kh-accent">⚡ التوليد التلقائي لجدول الكويزات (محاضرات أو سكاشن) من جدول الأسبوع</div>
+              <p className="text-[11px] font-bold text-slate-400 mt-0.5">
+                اختر نوع الكويز وأسبوع الكويز واكتب المقرر المطلوب لكل مادة — وسيقوم النظام بسحب يوم وساعة كل مادة تلقائياً لكل مجموعة ولكل سكشن مزدوج!
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-black text-kh-gold mb-1">نوع الكويز</label>
+                <select value={qAutoType} onChange={(e) => setQAutoType(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/40 text-xs font-bold">
+                  <option value="quiz1">كويز أول (محاضرات)</option>
+                  <option value="quiz2">كويز ثاني (محاضرات)</option>
+                  <option value="quiz1_sec">كويز أول (سكاشن)</option>
+                  <option value="quiz2_sec">كويز ثاني (سكاشن)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-black text-kh-accent mb-1">📅 بداية أسبوع الكويز {(((qAutoType === 'quiz1' || qAutoType === 'quiz1_sec') && existingAgenda.quiz1Start) || ((qAutoType === 'quiz2' || qAutoType === 'quiz2_sec') && existingAgenda.quiz2Start)) ? '(مسحوب تلقائياً من الأجندة ✓)' : '(السبت)'}</label>
+                <input type="date" value={qAutoWeek} onChange={(e) => setQAutoWeek(e.target.value)} required className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-kh-accent/40 text-xs font-bold" />
+              </div>
+              <div>
+                <label className="block text-[11px] font-black text-slate-400 mb-1">المجموعة المستهدفة</label>
+                <select value={qAutoGroup} onChange={(e) => setQAutoGroup(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold">
+                  <option value="all">توليد لجميع المجموعات (A و B و C) دفعة واحدة</option>
+                  {GROUP_OPTIONS.map((g) => <option key={g.id} value={g.id}>{g.label} فقط</option>)}
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-[11px] font-black text-slate-300">📚 اكتب المقرر المطلوب لكل مادة في هذا الكويز ({activeTermSubjects.length} مواد):</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {activeTermSubjects.map((sub) => (
+                  <div key={sub.id} className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0d181c] border border-slate-200 dark:border-[#213840]">
+                    <label className="block text-[11px] font-black text-kh-accent mb-1">{sub.name}</label>
+                    <input
+                      value={qSyllabusMap[sub.id] || ''}
+                      onChange={(e) => setQSyllabusMap((prev) => ({ ...prev, [sub.id]: e.target.value }))}
+                      placeholder="مثلاً: الفصل الأول + المبحث الأول من الثاني"
+                      className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-[#132329] border border-slate-200 dark:border-[#243d46] text-xs font-bold"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <button type="submit" className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">
+              ⚡ توليد جدول الكويز تلقائياً من المحاضرات/السكاشن + إشعار الطلاب ✓
+            </button>
+          </form>
+
+          <form onSubmit={addExamSchedule} className="glass-card rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            <div>
+              <label className="block text-[11px] font-black text-kh-gold mb-1">نوع الجدول</label>
+              <select value={eType} onChange={(e) => setEType(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold">
+                {SCHEDULE_TYPES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-black text-slate-400 mb-1">المادة الدراسية</label>
+              <select value={eSub} onChange={(e) => setESub(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold">
+                {activeTermSubjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-black text-kh-accent mb-1">📅 تاريخ الامتحان</label>
+              <input type="date" value={eDate} onChange={(e) => setEDate(e.target.value)} required className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-black text-kh-accent mb-1">⏰ وقت بداية الامتحان</label>
+              <input type="time" value={eTime} onChange={(e) => setETime(e.target.value)} required className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-black text-slate-400 mb-1">المقرر المطلوب في الامتحان (مكان اللجنة يظهر تلقائياً بتذكير نظام ابن الهيثم)</label>
+              <input value={eNotes} onChange={(e) => setENotes(e.target.value)} placeholder="مثلاً: الفصل الأول والثاني" className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+            </div>
+            <button type="submit" className="sm:col-span-2 lg:col-span-3 py-2.5 rounded-xl bg-kh-gold text-[#0c171b] text-xs font-black inline-flex items-center justify-center gap-1.5">
+              <Plus className="w-4 h-4" /><span>إضافة لجدول الامتحانات الرسمي + إشعار للطلاب ✓</span>
+            </button>
+          </form>
+
+          <div className="space-y-2">
+            {termExamSchedules.map((item) => {
+              const sub = state.subjects.find((s) => s.id === item.subjectId);
+              const meta = SCHEDULE_TYPES.find((t) => t.id === item.scheduleType);
+              return (
+                <div key={item.id} className="glass-card rounded-2xl p-3.5 flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold">
+                    <span className="text-kh-gold font-black">[{meta?.label}]</span> {sub?.name} — {item.examDate} (الساعة {formatTime12h(item.examTime)}) {item.group ? `• ${formatLectureAudience(item)}` : ''}
+                  </div>
+                  <button type="button" onClick={() => updateState((p) => ({ ...p, examSchedules: p.examSchedules.filter((x) => x.id !== item.id) }))} className="p-1.5 rounded-lg bg-rose-500/15 text-rose-400">
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {subTab === 'agenda' && (
+        <form onSubmit={saveAcademicAgenda} className="glass-card rounded-2xl p-5 space-y-4">
+          <div className="font-black text-sm flex items-center gap-2 text-sky-400">
+            <CalendarRange className="w-5 h-5" /><span>📅 الأجندة الأكاديمية للترم ({activeTerm?.title})</span>
+          </div>
+          <p className="text-xs font-bold text-slate-400">سجل التواريخ الرسمية لبداية الترم والكويزات والميدتيرم والعملي والتخلفات والفاينل ونهاية المحاضرات — تظهر للطلاب مع عداد تنازلي تلقائي.</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {AGENDA_MILESTONES.map((m) => (
+              <div key={m.key}>
+                <label className="block text-[11px] font-black text-slate-300 mb-1">{m.icon} {m.label}</label>
+                <input
+                  type="date"
+                  value={agendaForm[m.key] || ''}
+                  onChange={(e) => setAgendaForm((prev) => ({ ...prev, [m.key]: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold"
+                />
+              </div>
+            ))}
+          </div>
+          <div>
+            <label className="block text-[11px] font-black text-slate-400 mb-1">ملاحظات عامة على الأجندة (اختياري)</label>
+            <input value={agendaForm.notes || ''} onChange={(e) => setAgendaForm((prev) => ({ ...prev, notes: e.target.value }))} placeholder="مثلاً: الكويزات تُعقد في أسبوعها داخل وقت المحاضرة" className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+          </div>
+          <button type="submit" className="px-6 py-2.5 rounded-xl bg-sky-500 text-white text-xs font-black">حفظ الأجندة الأكاديمية + إشعار الطلاب ✓</button>
+        </form>
+      )}
+
+      {subTab === 'daily' && (
+        <form onSubmit={saveDailyPlan} className="glass-card rounded-2xl p-5 space-y-3">
+          <div className="font-black text-sm">✨ تحديث خطة مذاكرة اليوم (تظهر في الصفحة الرئيسية لكل طالب)</div>
+          <div>
+            <label className="block text-[11px] font-black text-slate-400 mb-1">عنوان خطة اليوم</label>
+            <input value={pTitle} onChange={(e) => setPTitle(e.target.value)} required placeholder="مثلاً: خطة مراجعة الفصل الثاني" className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+          </div>
+          <div>
+            <label className="block text-[11px] font-black text-slate-400 mb-1">مهام اليوم (كل مهمة في سطر منفصل)</label>
+            <textarea value={pItemsText} onChange={(e) => setPItemsText(e.target.value)} rows={4} placeholder="مراجعة الفصل الأول&#10;حل امتحان الفصل الأول" className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+          </div>
+          <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 space-y-2.5">
+            <div className="text-xs font-black text-kh-gold">⏰ ربط وجدولة امتحان ينزل تلقائياً اليوم (يظهر بالعداد التنازلي ويفتح للطلاب تلقائياً بدون تدخل منك)</div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-black text-slate-400 mb-1">اختر الامتحان (اختياري)</label>
+                <select value={pSchedExamId} onChange={(e) => setPSchedExamId(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#0d181c] border border-amber-500/40 text-xs font-bold">
+                  <option value="">— بدون جدولة امتحان إضافي (أو مجدول مسبقاً من تبويب الامتحانات) —</option>
+                  {activeTermExams.map((ex) => {
+                    const sName = state.subjects.find((x) => x.id === ex.subjectId)?.name || '';
+                    return <option key={ex.id} value={ex.id}>{sName} — {ex.title}</option>;
+                  })}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-black text-kh-accent mb-1">⏰ ساعة النزول التلقائي اليوم</label>
+                <input type="time" value={pSchedTime} onChange={(e) => setPSchedTime(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#0d181c] border border-kh-accent/40 text-xs font-bold" />
+              </div>
+            </div>
+            {todayAutoExams.length > 0 && (
+              <div className="pt-1 space-y-1">
+                <div className="text-[10px] font-black text-emerald-400">✅ امتحانات مجدولة بالفعل للنزول اليوم تلقائياً (ستظهر تلقائياً في خطة اليوم للطلاب):</div>
+                {todayAutoExams.map((ex) => (
+                  <div key={ex.id} className="text-[11px] font-bold text-slate-300">
+                    • {ex.title} — الساعة <strong className="text-kh-gold">{formatTime12h((ex.publishAt.split('T')[1] || '').slice(0, 5))}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          <div>
+            <label className="block text-[11px] font-black text-slate-400 mb-1">ملاحظة إضافية لخطة اليوم (اختياري)</label>
+            <input value={pDropNote} onChange={(e) => setPDropNote(e.target.value)} placeholder="مثلاً: راجعوا ملخص الفصل الأول قبل الامتحان" className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+          </div>
+          <button type="submit" className="px-5 py-2.5 rounded-xl bg-emerald-500 text-white text-xs font-black">نشر خطة اليوم + تفعيل النزول التلقائي ✓</button>
+        </form>
+      )}
+
+      {/* Modal: Quick Compensatory / Makeup Lecture Creator */}
+      <Modal open={Boolean(makeupSource)} onClose={() => setMakeupSource(null)} title="🟠 إضافة محاضرة تعويضية">
+        {makeupSource && (
+          <form onSubmit={saveMakeupLecture} className="space-y-3 text-xs">
+            <div className="p-3 rounded-xl bg-orange-500/10 border border-orange-500/30 font-bold text-orange-300">
+              المادة: <strong>{state.subjects.find((s) => s.id === makeupSource.subjectId)?.name}</strong> • الفئة: <strong>{formatLectureAudience(makeupSource)}</strong>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block font-black text-kh-gold mb-1">الأسبوع (يظهر بداية من السبت)</label>
+                <select value={mWeekTarget} onChange={(e) => setMWeekTarget(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/40 font-bold">
+                  <option value={nextSat}>الأسبوع القادم ({formatWeekRangeAr(nextSat)})</option>
+                  <option value={thisSat}>الأسبوع الحالي ({formatWeekRangeAr(thisSat)})</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-black text-slate-400 mb-1">اليوم</label>
+                <select value={mDay} onChange={(e) => setMDay(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold">
+                  {ARABIC_DAYS.map((d, i) => <option key={i} value={i}>{d}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block font-black text-kh-accent mb-1">⏰ من الساعة</label>
+                <input type="time" value={mStart} onChange={(e) => setMStart(e.target.value)} required className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-kh-accent/40 font-bold" />
+              </div>
+              <div>
+                <label className="block font-black text-kh-gold mb-1">⏰ إلى الساعة</label>
+                <input type="time" value={mEnd} onChange={(e) => setMEnd(e.target.value)} required className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/40 font-bold" />
+              </div>
+              <div>
+                <label className="block font-black text-slate-400 mb-1">المكان / المدرج</label>
+                <input value={mHall} onChange={(e) => setMHall(e.target.value)} placeholder="مثلاً: مدرج 3" className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" />
+              </div>
+              <div>
+                <label className="block font-black text-slate-400 mb-1">اسم الدكتور / المعيد</label>
+                <input value={mDoc} onChange={(e) => setMDoc(e.target.value)} placeholder="مثلاً: د. خيري حاسم" className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" />
+              </div>
+            </div>
+            <div>
+              <label className="block font-black text-slate-400 mb-1">ملاحظة للطلاب</label>
+              <input value={mNote} onChange={(e) => setMNote(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" />
+            </div>
+            <button type="submit" className="w-full py-2.5 rounded-xl bg-orange-500 text-white font-black">حفظ المحاضرة التعويضية وإشعار الطلاب ✓</button>
+          </form>
+        )}
+      </Modal>
+    </div>
+  );
+}

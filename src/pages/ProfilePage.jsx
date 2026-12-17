@@ -1,0 +1,264 @@
+import React, { useState } from 'react';
+import { History, Target, Bookmark, Printer, KeyRound, Fingerprint, Eye, EyeOff, CheckCircle2, AlertCircle } from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { formatArabicDate } from '../utils/formatters';
+import { getEgyptianGrade } from '../utils/grading';
+import { sha256, gen6DigitCode, validateFullName, checkPasswordStrength, registerWebAuthnBiometric } from '../utils/crypto';
+import { STUDENT_GROUP_OPTIONS, SECTION_NUMBERS } from '../utils/scheduleHelpers';
+
+export default function ProfilePage() {
+  const { state, updateState, currentUser, currentUserKey, activeTerm, startExam, showToast } = useApp();
+  const [newName, setNewName] = useState(currentUser?.fullName || '');
+  const [oldPw, setOldPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [newPw2, setNewPw2] = useState('');
+  const [shownRecCode, setShownRecCode] = useState('');
+  const [showPw, setShowPw] = useState(false);
+  const [useCodeInstead, setUseCodeInstead] = useState(false);
+  const [resetCodeIn, setResetCodeIn] = useState('');
+
+  const myAttempts = (state.attempts || []).filter((a) => a.userKey === currentUserKey);
+  const myMistakes = state.mistakes?.[currentUserKey] || [];
+  const myBookmarks = state.bookmarks?.[currentUserKey] || [];
+
+  const handlePracticeMistakes = () => {
+    if (!myMistakes.length) return;
+    startExam({ id: 'mistake_bank', title: 'تدريب بنك أخطائي المتراكمة', subjectId: '', termId: '', durationMin: 20, questions: myMistakes }, 'study', myMistakes);
+  };
+
+  const handlePracticeBookmarks = () => {
+    if (!myBookmarks.length) return;
+    startExam({ id: 'bookmarks_bank', title: 'تدريب أسئلتي المحفوظة', subjectId: '', termId: '', durationMin: 20, questions: myBookmarks }, 'study', myBookmarks);
+  };
+
+  const printMistakesSheet = () => {
+    const w = window.open('', '_blank', 'width=850,height=650');
+    if (!w) return;
+    const html = myMistakes.map((m, i) => `<div style="border:1px solid #cbd5e1;border-radius:12px;padding:12px;margin-bottom:10px"><strong>${i + 1}) ${m.q}</strong><div style="color:#059669;margin-top:6px">✅ الصحيح: ${(m.options || [])[m.correct] || ''}</div>${m.explanation ? `<div style="color:#92400e;font-size:12px;margin-top:4px">💡 ${m.explanation}</div>` : ''}</div>`).join('');
+    w.document.write(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>ملخص أخطائي — KH EXAM</title><style>body{font-family:Cairo,Tahoma,sans-serif;padding:24px;max-width:820px;margin:0 auto}@media print{.no-print{display:none}}</style></head><body><h2>KH EXAM — ملخص مراجعة أخطائي (${myMistakes.length} سؤال)</h2><button class="no-print" onclick="window.print()" style="margin-bottom:16px;padding:8px 18px;background:#4ead8a;border:none;border-radius:8px;font-weight:bold;cursor:pointer">🖨️ طباعة / حفظ PDF</button>${html}</body></html>`);
+    w.document.close();
+  };
+
+  const handleUpdateName = (e) => {
+    e.preventDefault();
+    if (!validateFullName(newName)) return showToast('يرجى كتابة الاسم ثلاثياً (3 كلمات على الأقل)', 'error');
+    updateState((prev) => ({ ...prev, users: { ...prev.users, [currentUserKey]: { ...prev.users[currentUserKey], fullName: newName.trim().replace(/\s+/g, ' ') } } }));
+    showToast('تم تحديث الاسم بنجاح ✓', 'success');
+  };
+
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    if (useCodeInstead) {
+      if (!currentUser?.recoveryHash || (await sha256(resetCodeIn.trim())) !== currentUser.recoveryHash) {
+        return showToast('رمز الـ 6 أرقام غير صحيح — اطلب من الإدارة إنشاء رمز جديد لك', 'error');
+      }
+    } else if ((await sha256(oldPw)) !== currentUser?.passwordHash) {
+      return showToast('كلمة المرور الحالية غير صحيحة', 'error');
+    }
+    if (!checkPasswordStrength(newPw)) return showToast('كلمة المرور الجديدة 6 أحرف على الأقل (حروف إنجليزية وأرقام)', 'error');
+    if (newPw !== newPw2) return showToast('كلمتا المرور غير متطابقتين', 'error');
+    const hash = await sha256(newPw);
+    updateState((prev) => ({ ...prev, users: { ...prev.users, [currentUserKey]: { ...prev.users[currentUserKey], passwordHash: hash } } }));
+    setOldPw(''); setResetCodeIn(''); setNewPw(''); setNewPw2(''); setUseCodeInstead(false);
+    showToast('تم تغيير كلمة المرور بنجاح ✓', 'success');
+  };
+
+  const handleRegenRecovery = async () => {
+    const code = gen6DigitCode();
+    const hash = await sha256(code);
+    updateState((prev) => ({ ...prev, users: { ...prev.users, [currentUserKey]: { ...prev.users[currentUserKey], recoveryHash: hash } } }));
+    setShownRecCode(code);
+    showToast('تم توليد رمز استعادة سداسي جديد ✓', 'success');
+  };
+
+  const handleEnableBiometric = async () => {
+    try {
+      const credId = await registerWebAuthnBiometric(currentUser?.username || 'student');
+      localStorage.setItem(`kh_bio_${currentUserKey}`, credId);
+      if (currentUser?.role === 'student') localStorage.setItem('kh_bio_quick_user', currentUserKey);
+      updateState((prev) => ({
+        ...prev,
+        users: { ...prev.users, [currentUserKey]: { ...prev.users[currentUserKey], biometricEnabled: true } }
+      }));
+      showToast(
+        currentUser?.role === 'sub_admin'
+          ? 'تم تفعيل التحقق بخطوتين (كلمة المرور + البصمة) لحسابك ✓'
+          : 'تم تفعيل الدخول السريع بالبصمة على هذا الجهاز ✓',
+        'success'
+      );
+    } catch (err) {
+      showToast(err.message || 'تعذر تفعيل البصمة', 'warning');
+    }
+  };
+
+  const handleDisableBiometric = () => {
+    localStorage.removeItem(`kh_bio_${currentUserKey}`);
+    if (localStorage.getItem('kh_bio_quick_user') === currentUserKey) localStorage.removeItem('kh_bio_quick_user');
+    updateState((prev) => ({
+      ...prev,
+      users: { ...prev.users, [currentUserKey]: { ...prev.users[currentUserKey], biometricEnabled: false } }
+    }));
+    showToast('تم إيقاف البصمة على هذا الجهاز', 'info');
+  };
+
+  return (
+    <div className="space-y-6 animate-fade">
+      <div className="glass-card glass-glow rounded-3xl p-6 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-black">{currentUser?.fullName}</h1>
+          <div className="text-xs font-bold text-slate-400 mt-1">@{currentUser?.username} • الكود الجامعي: <strong className="text-kh-gold font-latin">{currentUser?.studentId}</strong></div>
+        </div>
+        <div className="flex items-center gap-2.5">
+          <div className="px-3.5 py-2 rounded-2xl bg-kh-accent/15 text-kh-accent text-center"><div className="font-black font-latin text-lg">{myAttempts.length}</div><div className="text-[10px] font-bold">محاولة</div></div>
+          <div className="px-3.5 py-2 rounded-2xl bg-rose-500/15 text-rose-400 text-center"><div className="font-black font-latin text-lg">{myMistakes.length}</div><div className="text-[10px] font-bold">أخطاء</div></div>
+          <div className="px-3.5 py-2 rounded-2xl bg-amber-500/15 text-kh-gold text-center"><div className="font-black font-latin text-lg">{myBookmarks.length}</div><div className="text-[10px] font-bold">محفوظات</div></div>
+        </div>
+      </div>
+
+      {/* Student Group (A/B) & Section (1-20) Selector for Current Active Term */}
+      {currentUser?.role === 'student' && activeTerm && (() => {
+        const curSel = currentUser.termSections?.[activeTerm.id] || { group: 'A', section: '1' };
+        const saveSec = (nextGroup, nextSec) => {
+          updateState((p) => ({
+            ...p,
+            users: {
+              ...p.users,
+              [currentUserKey]: {
+                ...p.users[currentUserKey],
+                termSections: { ...(p.users[currentUserKey].termSections || {}), [activeTerm.id]: { group: nextGroup, section: nextSec } }
+              }
+            }
+          }));
+          showToast(`تم تحديث جدولك إلى: مجموعة ${nextGroup} — سكشن ${nextSec} ✓`, 'success');
+        };
+        return (
+          <div className="glass-card rounded-2xl p-4 border border-kh-accent/35 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="font-black text-sm text-kh-accent">🏫 مجموعتك والسكشن ({activeTerm.title})</div>
+              <div className="text-xs font-bold text-slate-400">يتم عرض جدول المحاضرات والسكاشن بناءً على اختيارك هنا (يمكنك تغييره في أي ترم):</div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={curSel.group}
+                onChange={(e) => saveSec(e.target.value, curSel.section)}
+                className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-kh-accent/40 text-xs font-black"
+              >
+                {STUDENT_GROUP_OPTIONS.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
+              </select>
+              <select
+                value={curSel.section}
+                onChange={(e) => saveSec(curSel.group, e.target.value)}
+                className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/40 text-xs font-black"
+              >
+                {SECTION_NUMBERS.map((n) => <option key={n} value={n}>سكشن {n}</option>)}
+              </select>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Year 3 & 4 Track Picker */}
+      {activeTerm?.hasTracks && currentUser?.role === 'student' && (
+        <div className="glass-card rounded-2xl p-4 border border-kh-gold/35 flex flex-wrap items-center justify-between gap-3">
+          <div><div className="font-black text-sm text-kh-gold">🎓 تخصص الفرقة ({activeTerm.title})</div><div className="text-xs font-bold text-slate-400">اختر تخصصك لتظهر لك مواد تخصصك فقط:</div></div>
+          <div className="flex gap-2">
+            {[['accounting', 'محاسبة'], ['management', 'إدارة أعمال']].map(([tid, lbl]) => (
+              <button key={tid} type="button" onClick={() => { updateState((p) => ({ ...p, users: { ...p.users, [currentUserKey]: { ...p.users[currentUserKey], track: tid } } })); showToast(`تم تحديد تخصصك: ${lbl} ✓`, 'success'); }} className={`px-4 py-2 rounded-xl text-xs font-black ${currentUser.track === tid ? 'bg-kh-gold text-[#0c171b]' : 'bg-slate-200 dark:bg-[#192d35]'}`}>{lbl}</button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Mistake Bank + Print Sheet & Bookmarks */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="glass-card rounded-2xl p-4 border border-rose-500/30 space-y-3">
+          <div className="font-black text-sm flex items-center gap-2 text-rose-400"><Target className="w-4 h-4" /><span>بنك أخطائي ({myMistakes.length} سؤال)</span></div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={!myMistakes.length} onClick={handlePracticeMistakes} className="px-3.5 py-2 rounded-xl bg-rose-500 text-white text-xs font-black disabled:opacity-40">تدرب على أخطائي 🚀</button>
+            <button type="button" disabled={!myMistakes.length} onClick={printMistakesSheet} className="px-3.5 py-2 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black inline-flex items-center gap-1 disabled:opacity-40"><Printer className="w-3.5 h-3.5" /><span>طباعة ملخص أخطائي</span></button>
+          </div>
+        </div>
+
+        <div className="glass-card rounded-2xl p-4 border border-amber-500/30 space-y-3">
+          <div className="font-black text-sm flex items-center gap-2 text-kh-gold"><Bookmark className="w-4 h-4" /><span>الأسئلة المحفوظة ({myBookmarks.length} سؤال)</span></div>
+          <button type="button" disabled={!myBookmarks.length} onClick={handlePracticeBookmarks} className="px-3.5 py-2 rounded-xl bg-kh-gold text-[#0c171b] text-xs font-black disabled:opacity-40">مراجعة أسئلتي المحفوظة 🔖</button>
+        </div>
+      </div>
+
+      {/* Account Settings: Name, Password, Recovery Code & Biometrics */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <form onSubmit={handleUpdateName} className="glass-card rounded-2xl p-5 space-y-3">
+          <div className="font-black text-sm">✏️ تعديل الاسم الثلاثي والأمان</div>
+          <input value={newName} onChange={(e) => setNewName(e.target.value)} className="w-full px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" className="px-4 py-2 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">حفظ الاسم</button>
+            <button type="button" onClick={handleRegenRecovery} className="px-3.5 py-2 rounded-xl bg-amber-500/15 text-kh-gold text-xs font-black inline-flex items-center gap-1"><KeyRound className="w-3.5 h-3.5" /><span>توليد رمز استعادة</span></button>
+            {currentUser?.biometricEnabled ? (
+              <button type="button" onClick={handleDisableBiometric} className="px-3.5 py-2 rounded-xl bg-emerald-500/15 text-emerald-400 text-xs font-black inline-flex items-center gap-1"><Fingerprint className="w-3.5 h-3.5" /><span>{currentUser.role === 'sub_admin' ? 'البصمة مفعّلة (خطوتان) — إيقاف' : 'البصمة مفعّلة (دخول سريع) — إيقاف'}</span></button>
+            ) : (
+              <button type="button" onClick={handleEnableBiometric} className="px-3.5 py-2 rounded-xl bg-sky-500/15 text-sky-300 text-xs font-black inline-flex items-center gap-1"><Fingerprint className="w-3.5 h-3.5" /><span>{currentUser?.role === 'sub_admin' ? 'تفعيل البصمة (خطوة 2)' : 'تفعيل الدخول السريع بالبصمة'}</span></button>
+            )}
+          </div>
+          {shownRecCode && <div className="p-3 rounded-xl bg-kh-accent/15 text-kh-accent font-black font-latin text-center text-lg tracking-widest">رمزك السداسي: {shownRecCode}</div>}
+        </form>
+
+        <form onSubmit={handleChangePassword} className="glass-card rounded-2xl p-5 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <div className="font-black text-sm">🔒 تغيير كلمة المرور</div>
+            <button type="button" onClick={() => setShowPw(!showPw)} className="text-[11px] font-bold text-slate-400 hover:text-kh-accent inline-flex items-center gap-1">
+              {showPw ? <><EyeOff className="w-3.5 h-3.5" /><span>إخفاء</span></> : <><Eye className="w-3.5 h-3.5" /><span>إظهار</span></>}
+            </button>
+          </div>
+          {useCodeInstead ? (
+            <div className="space-y-1">
+              <input value={resetCodeIn} onChange={(e) => setResetCodeIn(e.target.value.replace(/\D/g, '').slice(0, 6))} required dir="ltr" maxLength={6} placeholder="أدخل رمز الـ 6 أرقام من الإدارة" className="w-full px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs font-latin font-black tracking-widest text-center" />
+              <button type="button" onClick={() => setUseCodeInstead(false)} className="text-[10px] font-bold text-kh-accent hover:underline">العودة لاستخدام كلمة المرور الحالية</button>
+            </div>
+          ) : (
+            <div className="space-y-1">
+              <input type={showPw ? 'text' : 'password'} dir="ltr" value={oldPw} onChange={(e) => setOldPw(e.target.value)} required placeholder="كلمة المرور الحالية" className="w-full px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+              <button type="button" onClick={() => setUseCodeInstead(true)} className="text-[10px] font-bold text-kh-gold hover:underline">نسيت كلمة المرور الحالية؟ استخدم رمز الـ 6 أرقام من الإدارة</button>
+            </div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div>
+              <input type={showPw ? 'text' : 'password'} dir="ltr" value={newPw} onChange={(e) => setNewPw(e.target.value)} required placeholder="الجديدة (6+ أحرف وأرقام)" className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+              {newPw.length > 0 && (
+                <div className={`text-[10px] font-bold mt-1 flex items-center gap-1 ${checkPasswordStrength(newPw) ? 'text-emerald-400' : 'text-amber-400'}`}>
+                  {checkPasswordStrength(newPw) ? <><CheckCircle2 className="w-3 h-3" /><span>قوية ✓</span></> : <><AlertCircle className="w-3 h-3" /><span>6+ حروف وأرقام</span></>}
+                </div>
+              )}
+            </div>
+            <div>
+              <input type={showPw ? 'text' : 'password'} dir="ltr" value={newPw2} onChange={(e) => setNewPw2(e.target.value)} required placeholder="تأكيد الجديدة" className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+              {newPw2.length > 0 && (
+                <div className={`text-[10px] font-bold mt-1 flex items-center gap-1 ${newPw === newPw2 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                  {newPw === newPw2 ? <><CheckCircle2 className="w-3 h-3" /><span>كلمتا المرور متطابقتان ✓</span></> : <><AlertCircle className="w-3 h-3" /><span>كلمتا المرور غير متطابقتين</span></>}
+                </div>
+              )}
+            </div>
+          </div>
+          <button type="submit" className="px-4 py-2 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">تحديث كلمة المرور ✓</button>
+        </form>
+      </div>
+
+      {/* Full Practice History */}
+      <div className="glass-card rounded-3xl p-5 space-y-3">
+        <h2 className="font-black text-base flex items-center gap-2"><History className="w-5 h-5 text-kh-accent" /><span>سجل محاولاتي ({myAttempts.length})</span></h2>
+        {!myAttempts.length ? <div className="text-center py-6 text-xs font-bold text-slate-400">لم تقم بحل أي امتحان بعد.</div> : (
+          <div className="space-y-2">
+            {myAttempts.map((a) => {
+              const g = getEgyptianGrade(a.pct);
+              return (
+                <div key={a.id} className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#0d181c] border border-slate-200 dark:border-[#213840] flex flex-wrap items-center justify-between gap-2">
+                  <div><div className="font-black text-xs sm:text-sm">{a.examTitle}</div><div className="text-[11px] font-bold text-slate-400">{formatArabicDate(a.createdAt)} • {a.correct}/{a.total}</div></div>
+                  <div className="flex items-center gap-2"><span className={`px-2 py-0.5 rounded-lg text-[10px] font-black ${g.cls}`}>{g.label}</span><span className="font-black font-latin text-kh-accent">{a.pct}%</span></div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,239 @@
+import React, { useState, useEffect } from 'react';
+import { Clock, Flag, CheckCircle2, RotateCcw, ArrowRight, Bookmark, Copy, Camera } from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import Watermark from '../components/common/Watermark';
+import Modal from '../components/common/Modal';
+import { getEgyptianGrade } from '../utils/grading';
+import { uid } from '../utils/crypto';
+
+export default function ExamRunnerPage() {
+  const {
+    state, updateState, activeExamSession, setActiveExamSession, currentUser,
+    currentUserKey, recordExamAttempt, addNotification, showToast, openSubject, startExam
+  } = useApp();
+
+  if (!activeExamSession) return null;
+  const { exam, mode, questions } = activeExamSession;
+  const draftKey = `${currentUserKey}__${exam.id}`;
+  const savedDraft = state.drafts?.[draftKey];
+
+  const [answers, setAnswers] = useState(() => savedDraft?.answers || {});
+  const [idx, setIdx] = useState(() => savedDraft?.currentIdx || 0);
+  const [secLeft, setSecLeft] = useState(() => savedDraft?.remainingSec || (exam.durationMin || 20) * 60);
+  const [submittedResult, setSubmittedResult] = useState(null);
+  const [reportTarget, setReportTarget] = useState(null);
+  const [reportNote, setReportNote] = useState('');
+
+  useEffect(() => {
+    if (submittedResult || mode === 'study') return;
+    const t = setInterval(() => {
+      setSecLeft((s) => {
+        if (s <= 1) { clearInterval(t); handleSubmit(answers); return 0; }
+        return s - 1;
+      });
+    }, 1000);
+    return () => clearInterval(t);
+  }, [submittedResult, mode]);
+
+  useEffect(() => {
+    if (submittedResult || !currentUserKey) return;
+    updateState((prev) => ({
+      ...prev,
+      drafts: { ...(prev.drafts || {}), [draftKey]: { answers, currentIdx: idx, remainingSec: secLeft, updatedAt: new Date().toISOString() } }
+    }));
+  }, [answers, idx]);
+
+  const handleSubmit = (finalAns = answers) => {
+    let correct = 0;
+    const wrongQIds = [];
+    const wrongQuestions = [];
+    const topicStats = {};
+    questions.forEach((q, qi) => {
+      const topic = q.topic || 'عام';
+      if (!topicStats[topic]) topicStats[topic] = { correct: 0, total: 0 };
+      topicStats[topic].total += 1;
+      if (finalAns[qi] === q.correct) {
+        correct += 1;
+        topicStats[topic].correct += 1;
+      } else {
+        wrongQIds.push(qi);
+        wrongQuestions.push({ qIdx: qi, q: q.q, options: q.options, correct: q.correct, explanation: q.explanation || '' });
+      }
+    });
+    const total = questions.length;
+    const pct = total ? Math.round((correct / total) * 100) : 0;
+    const att = {
+      id: uid('att'), userKey: currentUserKey, username: currentUser?.username,
+      fullName: currentUser?.fullName, studentId: currentUser?.studentId || '',
+      examId: exam.id, examTitle: exam.title, subjectId: exam.subjectId, termId: exam.termId,
+      correct, total, pct, durationSec: Math.round((Date.now() - activeExamSession.startedAt) / 1000),
+      wrongQIds, wrongQuestions, createdAt: new Date().toISOString()
+    };
+    recordExamAttempt(att);
+    setSubmittedResult({ att, topicStats, wrongQuestions });
+  };
+
+  const toggleBookmark = (q, qi) => {
+    const myBms = state.bookmarks?.[currentUserKey] || [];
+    const exists = myBms.some((b) => b.examId === exam.id && b.qIdx === qi);
+    updateState((prev) => {
+      const cur = prev.bookmarks?.[currentUserKey] || [];
+      const next = exists
+        ? cur.filter((b) => !(b.examId === exam.id && b.qIdx === qi))
+        : [{ id: uid('bm'), examId: exam.id, examTitle: exam.title, qIdx: qi, q: q.q, options: q.options, correct: q.correct, explanation: q.explanation || '' }, ...cur];
+      return { ...prev, bookmarks: { ...(prev.bookmarks || {}), [currentUserKey]: next } };
+    });
+    showToast(exists ? 'تمت إزالة السؤال من المحفوظات' : 'تم حفظ السؤال للمراجعة لاحقاً 🔖', 'info');
+  };
+
+  const copyMistakesReport = (wrongQuestions) => {
+    const lines = wrongQuestions.map((wq, i) => `${i + 1}) ${wq.q}\n   ✅ الصحيح: ${(wq.options || [])[wq.correct] || ''}${wq.explanation ? `\n   💡 الشرح: ${wq.explanation}` : ''}`);
+    navigator.clipboard?.writeText(`تقرير أخطائي — ${exam.title}\n\n${lines.join('\n\n')}`);
+    showToast('تم نسخ تقرير الأخطاء بنجاح ✓', 'success');
+  };
+
+  const saveShareCardPng = (att, grade) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 900; canvas.height = 500;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#0b1519'; ctx.fillRect(0, 0, 900, 500);
+    ctx.strokeStyle = '#4ead8a'; ctx.lineWidth = 6; ctx.strokeRect(20, 20, 860, 460);
+    ctx.fillStyle = '#4ead8a'; ctx.font = 'bold 34px Cairo, Arial'; ctx.textAlign = 'center';
+    ctx.fillText('KH EXAM — بطاقة نتيجة امتحان', 450, 90);
+    ctx.fillStyle = '#ffffff'; ctx.font = 'bold 28px Cairo, Arial';
+    ctx.fillText(exam.title, 450, 155);
+    ctx.fillStyle = '#eab308'; ctx.font = 'bold 88px Inter, Arial';
+    ctx.fillText(`${att.pct}%`, 450, 275);
+    ctx.fillStyle = '#4ead8a'; ctx.font = 'bold 32px Cairo, Arial';
+    ctx.fillText(`التقدير: ${grade.label} (${att.correct} / ${att.total})`, 450, 345);
+    ctx.fillStyle = '#94a3b8'; ctx.font = 'bold 22px Cairo, Arial';
+    ctx.fillText(currentUser?.fullName || '', 450, 420);
+    const a = document.createElement('a');
+    a.href = canvas.toDataURL('image/png');
+    a.download = `kh_exam_result_${att.pct}pct.png`;
+    a.click();
+    showToast('تم حفظ بطاقة النتيجة كصورة للمشاركة 📸', 'success');
+  };
+
+  const submitReportModal = (e) => {
+    e.preventDefault();
+    if (!reportTarget || !reportNote.trim()) return;
+    const { q, qi } = reportTarget;
+    const rep = {
+      id: uid('rep'), examId: exam.id, examTitle: exam.title, qIdx: qi,
+      qPreview: String(q.q || '').slice(0, 80), note: reportNote.trim(),
+      byKey: currentUserKey, byName: currentUser?.fullName || currentUserKey,
+      resolved: false, adminReply: '', createdAt: new Date().toISOString()
+    };
+    updateState((prev) => ({ ...prev, questionReports: [rep, ...(prev.questionReports || [])] }));
+    addNotification({ title: `🚩 بلاغ خطأ في سؤال — ${exam.title}`, message: `أبلغ ${rep.byName} عن السؤال #${qi + 1}: ${rep.note}`, examId: exam.id, targetUserKey: 'kh' });
+    setReportTarget(null); setReportNote('');
+    showToast('تم إرسال بلاغك للأدمن بنجاح ✓', 'success');
+  };
+
+  if (submittedResult) {
+    const { att, topicStats, wrongQuestions } = submittedResult;
+    const grade = getEgyptianGrade(att.pct);
+    const topics = Object.entries(topicStats).sort((a, b) => a[1].correct / a[1].total - b[1].correct / b[1].total);
+    return (
+      <div className="space-y-6 animate-fade">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-6 glass-card rounded-3xl p-6 text-center sm:text-right space-y-3">
+            <div className="text-4xl font-black font-latin text-kh-accent">{att.pct}%</div>
+            <div className="text-xl font-black">التقدير: <span className="text-kh-gold">{grade.label} ★</span></div>
+            <div className="text-xs font-bold text-slate-400">الإجابات الصحيحة: {att.correct} من {att.total} • يُحتسب في الترتيب المحاولة الأولى فقط ⚖️</div>
+            <div className="flex flex-wrap gap-2 pt-2">
+              {wrongQuestions.length > 0 && (
+                <>
+                  <button type="button" onClick={() => startExam({ ...exam, title: `إعادة أخطاء: ${exam.title}` }, 'study', wrongQuestions)} className="px-3.5 py-2 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black inline-flex items-center gap-1"><RotateCcw className="w-3.5 h-3.5" /><span>إعادة حل الأخطاء ({wrongQuestions.length})</span></button>
+                  <button type="button" onClick={() => copyMistakesReport(wrongQuestions)} className="px-3.5 py-2 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black inline-flex items-center gap-1"><Copy className="w-3.5 h-3.5" /><span>نسخ الأخطاء</span></button>
+                </>
+              )}
+              <button type="button" onClick={() => saveShareCardPng(att, grade)} className="px-3.5 py-2 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/35 text-xs font-black inline-flex items-center gap-1"><Camera className="w-3.5 h-3.5" /><span>حفظ بطاقة النتيجة</span></button>
+              <button type="button" onClick={() => { setActiveExamSession(null); openSubject(exam.subjectId); }} className="px-3.5 py-2 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black">العودة للمادة</button>
+            </div>
+          </div>
+
+          <div className="lg:col-span-6 glass-card rounded-3xl p-6 space-y-3">
+            <h2 className="font-black text-base">📊 تحليل نقاط الضعف الذكي</h2>
+            <div className="space-y-2.5">
+              {topics.map(([topic, st]) => {
+                const p = Math.round((st.correct / st.total) * 100);
+                return (
+                  <div key={topic} className="space-y-1">
+                    <div className="flex justify-between text-xs font-extrabold"><span>{topic}</span><span className={p >= 85 ? 'text-kh-accent' : p >= 65 ? 'text-kh-gold' : 'text-rose-400'}>{p}%</span></div>
+                    <div className="h-2 rounded-full bg-slate-200 dark:bg-[#0d181c] overflow-hidden"><div className={`h-full rounded-full ${p >= 85 ? 'bg-kh-accent' : p >= 65 ? 'bg-kh-gold' : 'bg-rose-500'}`} style={{ width: `${p}%` }} /></div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const q = questions[idx];
+  const mins = Math.floor(secLeft / 60);
+  const secs = String(secLeft % 60).padStart(2, '0');
+  const chosen = answers[idx];
+  const isBookmarked = (state.bookmarks?.[currentUserKey] || []).some((b) => b.examId === exam.id && b.qIdx === idx);
+
+  return (
+    <div className="space-y-5 animate-fade max-w-3xl mx-auto">
+      <div className="glass-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={() => { setActiveExamSession(null); openSubject(exam.subjectId); }} className="p-2 rounded-xl bg-slate-100 dark:bg-[#192d35]"><ArrowRight className="w-4 h-4" /></button>
+          <div><div className="font-black text-sm">{exam.title}</div><div className="text-[11px] font-bold text-slate-400">سؤال {idx + 1} من {questions.length}</div></div>
+        </div>
+        <div className="flex items-center gap-2">
+          {mode !== 'study' && <span className="px-3 py-1.5 rounded-xl bg-amber-500/15 text-kh-gold font-black font-latin text-xs inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5" />{mins}:{secs}</span>}
+          <button type="button" onClick={() => handleSubmit()} className="px-4 py-2 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-black">تسليم الامتحان</button>
+        </div>
+      </div>
+
+      <div className="relative glass-card rounded-3xl p-6 space-y-5 overflow-hidden">
+        <Watermark />
+        <div className="relative z-10 space-y-4">
+          <div className="flex items-start justify-between gap-2">
+            <h2 className="text-base sm:text-lg font-black leading-relaxed">{q?.q}</h2>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button type="button" onClick={() => toggleBookmark(q, idx)} className={`p-2 rounded-xl ${isBookmarked ? 'bg-kh-gold text-[#0c171b]' : 'bg-amber-500/10 text-kh-gold'}`} title="حفظ السؤال في المحفوظات"><Bookmark className="w-4 h-4" /></button>
+              <button type="button" onClick={() => { setReportTarget({ q, qi: idx }); setReportNote(''); }} className="p-2 rounded-xl bg-rose-500/10 text-rose-400" title="الإبلاغ عن خطأ في السؤال"><Flag className="w-4 h-4" /></button>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {(q?.options || []).map((opt, oi) => {
+              const isSel = chosen === oi;
+              const showRight = mode === 'study' && chosen !== undefined;
+              let cls = 'bg-slate-50 dark:bg-[#0d181c] border-slate-200 dark:border-[#213840] hover:border-kh-accent';
+              if (showRight && oi === q.correct) cls = 'bg-emerald-500/20 border-emerald-500 text-emerald-300';
+              else if (showRight && isSel && oi !== q.correct) cls = 'bg-rose-500/20 border-rose-500 text-rose-300';
+              else if (isSel) cls = 'bg-kh-accent/20 border-kh-accent text-kh-accent';
+              return (
+                <button key={oi} type="button" onClick={() => setAnswers((prev) => ({ ...prev, [idx]: oi }))} className={`w-full text-right p-3.5 rounded-2xl border-2 text-xs sm:text-sm font-extrabold transition flex items-center justify-between gap-2 ${cls}`}>
+                  <span>{opt}</span>
+                  {showRight && oi === q.correct && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+          {mode === 'study' && chosen !== undefined && q?.explanation && <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-xs font-bold text-emerald-300">💡 الشرح: {q.explanation}</div>}
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between">
+        <button type="button" disabled={idx === 0} onClick={() => setIdx((i) => Math.max(0, i - 1))} className="px-4 py-2.5 rounded-xl glass-card text-xs font-black disabled:opacity-40">→ السابق</button>
+        {idx < questions.length - 1 ? <button type="button" onClick={() => setIdx((i) => i + 1)} className="px-5 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">التالي ←</button> : <button type="button" onClick={() => handleSubmit()} className="px-5 py-2.5 rounded-xl bg-emerald-500 text-white text-xs font-black">إنهاء وتسليم الامتحان ✓</button>}
+      </div>
+
+      <Modal open={Boolean(reportTarget)} onClose={() => setReportTarget(null)} title="🚩 الإبلاغ عن خطأ في السؤال">
+        <form onSubmit={submitReportModal} className="space-y-3">
+          <textarea value={reportNote} onChange={(e) => setReportNote(e.target.value)} required rows={3} placeholder="اكتب ملاحظتك أو التصحيح المقترح هنا..." className="w-full p-3 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+          <button type="submit" className="w-full py-2.5 rounded-xl bg-rose-500 text-white text-xs font-black">إرسال البلاغ للإدارة KH ✓</button>
+        </form>
+      </Modal>
+    </div>
+  );
+}

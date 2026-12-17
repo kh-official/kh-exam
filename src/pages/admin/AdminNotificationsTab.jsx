@@ -1,0 +1,120 @@
+import React, { useState } from 'react';
+import { BellRing, Flag, CheckCircle2, Send } from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import Modal from '../../components/common/Modal';
+import { formatArabicDate } from '../../utils/formatters';
+
+export default function AdminNotificationsTab() {
+  const { state, updateState, activeTerm, addNotification, showToast } = useApp();
+  const [mode, setMode] = useState('public'); // public | private
+  const [targetUser, setTargetUser] = useState('');
+  const [title, setTitle] = useState('');
+  const [message, setMessage] = useState('');
+  const [linkedExamId, setLinkedExamId] = useState('');
+
+  // Reply to Question Error Report Modal
+  const [replyRep, setReplyRep] = useState(null);
+  const [replyText, setReplyText] = useState('');
+
+  const students = Object.values(state.users || {}).filter((u) => u.role === 'student');
+  const termExams = (state.exams || []).filter((e) => e.termId === activeTerm?.id && e.published);
+  const reports = state.questionReports || [];
+
+  const handleSendNotif = (e) => {
+    e.preventDefault();
+    if (!message.trim()) return;
+    if (mode === 'private' && !targetUser) return showToast('اختر الطالب المستلم أولاً', 'warning');
+    addNotification({
+      title: title.trim() || (mode === 'private' ? 'رسالة خاصة من الإدارة KH' : '📢 إشعار عام KH EXAM'),
+      message: message.trim(),
+      examId: linkedExamId,
+      targetUserKey: mode === 'private' ? targetUser : ''
+    });
+    setTitle(''); setMessage(''); setLinkedExamId('');
+    showToast('تم إرسال الإشعار بنجاح ✓', 'success');
+  };
+
+  const handleReplySubmit = (e) => {
+    e.preventDefault();
+    if (!replyRep || !replyText.trim()) return;
+    updateState((prev) => ({
+      ...prev,
+      questionReports: (prev.questionReports || []).map((r) =>
+        r.id === replyRep.id ? { ...r, resolved: true, adminReply: replyText.trim(), repliedAt: new Date().toISOString() } : r
+      )
+    }));
+    addNotification({
+      title: `✅ رد الإدارة على بلاغك — ${replyRep.examTitle}`,
+      message: `سؤال #${replyRep.qIdx + 1}: ${replyText.trim()}`,
+      examId: replyRep.examId,
+      targetUserKey: replyRep.byKey
+    });
+    setReplyRep(null); setReplyText('');
+    showToast('تم إرسال ردك للطالب وتحديث البلاغ ✓', 'success');
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Send General / Private Notification */}
+      <form onSubmit={handleSendNotif} className="glass-card rounded-3xl p-5 space-y-3.5">
+        <h2 className="font-black text-base flex items-center gap-2"><BellRing className="w-5 h-5 text-kh-accent" /><span>إرسال إشعار عام أو رسالة خاصة لطالب</span></h2>
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-[#0d181c] max-w-sm">
+          <button type="button" onClick={() => setMode('public')} className={`py-2 rounded-lg text-xs font-black ${mode === 'public' ? 'bg-kh-accent text-[#0c171b]' : 'text-slate-400'}`}>📢 عام لكل الطلاب</button>
+          <button type="button" onClick={() => setMode('private')} className={`py-2 rounded-lg text-xs font-black ${mode === 'private' ? 'bg-kh-gold text-[#0c171b]' : 'text-slate-400'}`}>🔒 خاص لطالب محدد</button>
+        </div>
+        {mode === 'private' && (
+          <select value={targetUser} onChange={(e) => setTargetUser(e.target.value)} className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold">
+            <option value="">— اختر الطالب المستلم —</option>
+            {students.map((s) => <option key={s.userKey} value={s.userKey}>{s.fullName} ({s.studentId})</option>)}
+          </select>
+        )}
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="عنوان الإشعار (اختياري)" className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+        <textarea value={message} onChange={(e) => setMessage(e.target.value)} required rows={3} placeholder="اكتب نص الإشعار أو التنبيه هنا..." className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+        <select value={linkedExamId} onChange={(e) => setLinkedExamId(e.target.value)} className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold">
+          <option value="">— بدون ربط بامتحان —</option>
+          {termExams.map((ex) => <option key={ex.id} value={ex.id}>ربط بـ: {ex.title}</option>)}
+        </select>
+        <button type="submit" className="px-5 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black inline-flex items-center gap-1.5">
+          <Send className="w-4 h-4" /><span>إرسال الإشعار الآن</span>
+        </button>
+      </form>
+
+      {/* Question Error Reports Queue */}
+      <div className="glass-card rounded-3xl p-5 space-y-3">
+        <h2 className="font-black text-base flex items-center gap-2 text-rose-400">
+          <Flag className="w-5 h-5" /><span>بلاغات أخطاء الأسئلة الواردة من الطلاب ({reports.length})</span>
+        </h2>
+        {!reports.length ? (
+          <div className="text-center py-6 text-xs font-bold text-slate-400">لا توجد بلاغات أخطاء أسئلة حالياً.</div>
+        ) : (
+          <div className="space-y-2.5">
+            {reports.map((r) => (
+              <div key={r.id} className={`p-4 rounded-2xl border space-y-1.5 ${r.resolved ? 'bg-emerald-500/5 border-emerald-500/30' : 'bg-rose-500/5 border-rose-500/35'}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-black text-kh-gold">{r.examTitle} • سؤال #{r.qIdx + 1}</span>
+                  <span className="text-[10px] font-bold text-slate-400">{r.byName} • {formatArabicDate(r.createdAt)}</span>
+                </div>
+                <div className="text-xs font-bold text-slate-300">«{r.qPreview}»</div>
+                <div className="text-xs font-extrabold text-rose-300">ملاحظة الطالب: {r.note}</div>
+                {r.resolved ? (
+                  <div className="text-xs font-black text-emerald-400 inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /><span>تم الرد: {r.adminReply}</span></div>
+                ) : (
+                  <button type="button" onClick={() => { setReplyRep(r); setReplyText('تمت مراجعة السؤال وتصحيحه، شكراً لملاحظتك!'); }} className="px-3.5 py-1.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">
+                    الرد على الطالب وإغلاق البلاغ
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <Modal open={Boolean(replyRep)} onClose={() => setReplyRep(null)} title={`💬 الرد على بلاغ — ${replyRep?.examTitle || ''}`}>
+        <form onSubmit={handleReplySubmit} className="space-y-3">
+          <textarea value={replyText} onChange={(e) => setReplyText(e.target.value)} required rows={3} className="w-full p-3 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+          <button type="submit" className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">إرسال الرد كإشعار خاص للطالب ✓</button>
+        </form>
+      </Modal>
+    </div>
+  );
+}
