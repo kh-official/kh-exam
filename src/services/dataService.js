@@ -278,6 +278,7 @@ export async function syncFromSupabase(currentState, forceRefresh = false) {
     if (!forceRefresh && currentState?.users) {
       mergedRaw.users = mergeUsersPreservingNewerPasswords(currentState.users, mergedRaw.users);
     }
+    mergedRaw.users = ensureUniqueStudentIds(mergedRaw.users);
     if (remoteRev) setKnownRev(remoteRev);
     saveLocalState(mergedRaw);
     return { synced: true, state: mergedRaw };
@@ -398,4 +399,48 @@ export async function deleteUserDataFromSupabase(userKey) {
   try {
     await supabase.from('exam_attempts').delete().eq('user_key', userKey);
   } catch {}
+}
+
+export function nextUniqueStudentId(usersMap = {}, prefix = 'ST') {
+  const rx = new RegExp(`^${prefix}-(\\d+)$`);
+  let maxNum = 100;
+  Object.values(usersMap || {}).forEach((u) => {
+    const m = String(u?.studentId || '').match(rx);
+    if (m) {
+      const n = Number(m[1]);
+      if (n > maxNum) maxNum = n;
+    }
+  });
+  return `${prefix}-${maxNum + 1}`;
+}
+
+export function ensureUniqueStudentIds(usersMap = {}) {
+  const entries = Object.values(usersMap || {}).filter((u) => u && u.studentId && /^ST-\d+$/.test(u.studentId));
+  // Sort deterministically by exact registration time (ms), then userKey
+  entries.sort((a, b) => {
+    const ta = new Date(a.createdAt || 0).getTime() || 0;
+    const tb = new Date(b.createdAt || 0).getTime() || 0;
+    if (ta !== tb) return ta - tb;
+    return String(a.userKey || '').localeCompare(String(b.userKey || ''));
+  });
+  const used = new Set();
+  let maxNum = 100;
+  entries.forEach((u) => {
+    const n = Number(u.studentId.slice(3));
+    if (n > maxNum) maxNum = n;
+  });
+  let changed = false;
+  const next = { ...usersMap };
+  entries.forEach((u) => {
+    if (!used.has(u.studentId)) {
+      used.add(u.studentId);
+    } else {
+      maxNum += 1;
+      const freshId = `ST-${maxNum}`;
+      used.add(freshId);
+      next[u.userKey] = { ...next[u.userKey], studentId: freshId };
+      changed = true;
+    }
+  });
+  return changed ? next : usersMap;
 }

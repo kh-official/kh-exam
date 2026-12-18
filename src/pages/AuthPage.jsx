@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Eye, EyeOff, ShieldCheck, UserPlus, LogIn, KeyRound, Sparkles, CheckCircle2, AlertCircle, Fingerprint, Smartphone } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { broadcastLiveSignal, purgeUserFromStateObj } from '../services/dataService';
+import { broadcastLiveSignal, purgeUserFromStateObj, nextUniqueStudentId, ensureUniqueStudentIds } from '../services/dataService';
 import Modal from '../components/common/Modal';
 import { sha256, uid, gen6DigitCode, validateFullName, validateUsername, suggestUsernames, checkPasswordStrength, verifyWebAuthnBiometric } from '../utils/crypto';
 import { STUDENT_GROUP_OPTIONS, SECTION_NUMBERS } from '../utils/scheduleHelpers';
@@ -230,8 +230,7 @@ export default function AuthPage() {
         if (password !== password2) return showToast('كلمتا المرور غير متطابقتين', 'error');
 
         const recCode = gen6DigitCode();
-        const studentNum = Object.values(usersMap).filter((u) => u.role === 'student').length + 101;
-        const studentId = `ST-${studentNum}`;
+        const studentId = nextUniqueStudentId(usersMap, 'ST');
         const termSections = activeTerm?.id ? { [activeTerm.id]: { group: stuGroup, section: stuSection } } : {};
         const newUser = {
           userKey: key, username: username.trim(), fullName: fullName.trim().replace(/\s+/g, ' '),
@@ -240,7 +239,7 @@ export default function AuthPage() {
           termSections,
           permissions: {}, allowedSubjects: [], suspended: false, streakCount: 0, createdAt: new Date().toISOString()
         };
-        updateState((prev) => { const cleaned = purgeUserFromStateObj(prev, key); return { ...cleaned, users: { ...cleaned.users, [key]: newUser } }; }, { immediate: true });
+        updateState((prev) => { const cleaned = purgeUserFromStateObj(prev, key); const nextUsers = ensureUniqueStudentIds({ ...cleaned.users, [key]: newUser }); return { ...cleaned, users: nextUsers }; }, { immediate: true });
         setRecoveryModal({ key, fullName: newUser.fullName, studentId, recCode });
       } finally {
         setBusy(false);

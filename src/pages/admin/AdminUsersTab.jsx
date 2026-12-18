@@ -1,4 +1,4 @@
-import { broadcastLiveSignal, purgeUserFromStateObj, purgeUserFromAutoBackup, deleteUserDataFromSupabase } from '../../services/dataService';
+import { broadcastLiveSignal, purgeUserFromStateObj, purgeUserFromAutoBackup, deleteUserDataFromSupabase, nextUniqueStudentId } from '../../services/dataService';
 import React, { useState } from 'react';
 import { UserPlus, Ban, CheckCircle2, Eye, Shield, KeyRound, Trash2, ArrowUpCircle, ArrowDownCircle, Construction, UserCheck, UserX } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
@@ -93,7 +93,7 @@ export default function AdminUsersTab() {
     const stNum = Object.values(state.users).filter((u) => u.role === 'student').length + 101;
     const rec = {
       userKey: k, username: trimmedUser, fullName: newName.trim().replace(/\s+/g, ' '),
-      studentId: newRole === 'student' ? `ST-${stNum}` : `ADM-${stNum}`,
+      studentId: nextUniqueStudentId(state.users, newRole === 'student' ? 'ST' : 'ADM'),
       passwordHash: await sha256(newPw), recoveryHash: '', role: newRole,
       track: newRole === 'student' && activeTerm?.hasTracks ? newTrack : 'general',
       termSections: newRole === 'student' && activeTerm?.id ? { [activeTerm.id]: { group: newGroup, section: newSection } } : {},
