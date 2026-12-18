@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   loadLocalState, saveLocalState, loadSessionUserKey, saveSessionUserKey,
-  syncFromSupabase, checkCloudRevAndSync, pushStateToSupabase, pushNotificationToSupabase, pushAttemptToSupabase, isCloudPushBusy, holdIncomingSync, setLiveBroadcastChannel, broadcastLiveSignal
+  syncFromSupabase, checkCloudRevAndSync, pushStateToSupabase, pushNotificationToSupabase, pushAttemptToSupabase, isCloudPushBusy, holdIncomingSync, setLiveBroadcastChannel, broadcastLiveSignal, purgeUserFromStateObj, purgeUserFromAutoBackup
 } from '../services/dataService';
 import { isSupabaseConfigured, supabase } from '../services/supabaseClient';
 import { uid } from '../utils/crypto';
@@ -372,11 +372,38 @@ export function AppProvider({ children }) {
       })
       .on('broadcast', { event: 'user_del' }, ({ payload }) => {
         if (!payload?.userKey) return;
-        const cur = stateRef.current;
-        const nextU = { ...(cur.users || {}) };
-        delete nextU[payload.userKey];
-        const next = { ...cur, users: nextU };
+        const next = purgeUserFromStateObj(stateRef.current, payload.userKey);
+        purgeUserFromAutoBackup(payload.userKey);
         holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'admin_approval_req' }, ({ payload }) => {
+        if (!payload?.reqObj?.id) return;
+        const cur = stateRef.current;
+        const next = {
+          ...cur,
+          config: {
+            ...(cur.config || {}),
+            adminSecurity: { ...(cur.config?.adminSecurity || {}), pendingApproval: payload.reqObj }
+          }
+        };
+        holdIncomingSync(4000); stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'admin_approval_res' }, ({ payload }) => {
+        if (!payload?.reqId || !payload?.status) return;
+        const cur = stateRef.current;
+        const pa = cur.config?.adminSecurity?.pendingApproval;
+        if (pa && pa.id !== payload.reqId) return;
+        const nextPa = pa
+          ? { ...pa, status: payload.status }
+          : { id: payload.reqId, status: payload.status };
+        const next = {
+          ...cur,
+          config: {
+            ...(cur.config || {}),
+            adminSecurity: { ...(cur.config?.adminSecurity || {}), pendingApproval: nextPa }
+          }
+        };
+        holdIncomingSync(4000); stateRef.current = next; setState(next); saveLocalState(next);
       })
       .on('broadcast', { event: 'daily_plan' }, ({ payload }) => {
         if (!payload?.plan?.id) return;

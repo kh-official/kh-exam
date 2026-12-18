@@ -33,7 +33,7 @@ export default function LeaderboardPage() {
   const aheadEntry = myEntry && myEntry.rank > 1 ? rows[myEntry.rank - 2] : null;
   const ptsToAhead = aheadEntry ? Math.max(1, aheadEntry.points - myEntry.points + 1) : 0;
 
-  const displayFor = (item) => (item.userKey === currentUserKey || isAdmin ? item.fullName : maskFirstNameOnly(item.fullName));
+  const displayFor = (item) => (item.userKey === currentUserKey ? item.fullName : maskFirstNameOnly(item.fullName));
 
   const renderPodiumCard = (item, place) => {
     if (!item) return null;
@@ -53,8 +53,8 @@ export default function LeaderboardPage() {
           <span className="truncate">{displayFor(item)}</span>
           {isMe && <span className="text-[10px] px-1.5 py-0.5 rounded bg-kh-accent text-[#0c171b]">أنت</span>}
         </div>
-        {isAdmin && item.studentId && (
-          <div className="text-[10px] font-latin text-slate-400">@{item.username} • {item.studentId}</div>
+        {isMe && item.studentId && (
+          <div className="text-[10px] font-latin text-slate-400">{item.studentId}</div>
         )}
         <div className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-black ${badge.cls}`}>{badge.title}</div>
         <div className={`font-black font-latin ${cfg.ptsCls} pt-1`}>

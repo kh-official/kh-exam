@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Eye, EyeOff, ShieldCheck, UserPlus, LogIn, KeyRound, Sparkles, CheckCircle2, AlertCircle, Fingerprint, Smartphone } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { broadcastLiveSignal, purgeUserFromStateObj } from '../services/dataService';
 import Modal from '../components/common/Modal';
 import { sha256, uid, gen6DigitCode, validateFullName, validateUsername, suggestUsernames, checkPasswordStrength, verifyWebAuthnBiometric } from '../utils/crypto';
 import { STUDENT_GROUP_OPTIONS, SECTION_NUMBERS } from '../utils/scheduleHelpers';
@@ -93,6 +94,7 @@ export default function AuthPage() {
           adminSecurity: { ...(prev.config?.adminSecurity || {}), pendingApproval: reqObj }
         }
       }), { immediate: true });
+      broadcastLiveSignal('admin_approval_req', { reqObj });
       setRemoteWait({ ...target, reqId });
       return;
     }
@@ -104,12 +106,10 @@ export default function AuthPage() {
   useEffect(() => {
     if (!remoteWait) return;
     let active = true;
-    const checkStatus = async () => {
-      const fresh = await syncNow(true);
+    const handleDecision = (status) => {
       if (!active) return;
-      const pa = (fresh?.config?.adminSecurity || state.config?.adminSecurity)?.pendingApproval;
-      if (!pa || pa.id !== remoteWait.reqId) return;
-      if (pa.status === 'approved') {
+      if (status === 'approved') {
+        active = false;
         const t = remoteWait;
         setRemoteWait(null);
         updateState((prev) => ({
@@ -122,7 +122,8 @@ export default function AuthPage() {
         logKhAttemptGlobal('success', 'دخول بموافقة الهاتف الموثوق');
         showToast(`تمت الموافقة من هاتفك الموثوق — أهلاً يا ${t.rec.fullName} ✓`, 'success');
         login(t.key, t.usersMap);
-      } else if (pa.status === 'rejected') {
+      } else if (status === 'rejected') {
+        active = false;
         setRemoteWait(null);
         updateState((prev) => ({
           ...prev,
@@ -135,9 +136,25 @@ export default function AuthPage() {
         showToast('⛔ تم رفض طلب الدخول من جهازك الموثوق', 'error');
       }
     };
+
+    // Instant reaction via Realtime Broadcast (< 0.5s)
+    const livePa = state.config?.adminSecurity?.pendingApproval;
+    if (livePa && livePa.id === remoteWait.reqId && (livePa.status === 'approved' || livePa.status === 'rejected')) {
+      handleDecision(livePa.status);
+      return;
+    }
+
+    // Fallback polling in case a broadcast packet is ever dropped
+    const checkStatus = async () => {
+      const fresh = await syncNow(true);
+      if (!active) return;
+      const pa = (fresh?.config?.adminSecurity || state.config?.adminSecurity)?.pendingApproval;
+      if (!pa || pa.id !== remoteWait.reqId) return;
+      if (pa.status === 'approved' || pa.status === 'rejected') handleDecision(pa.status);
+    };
     const timer = setInterval(checkStatus, 2500);
     return () => { active = false; clearInterval(timer); };
-  }, [remoteWait, state.config?.adminSecurity?.pendingApproval?.status]);
+  }, [remoteWait, state.config?.adminSecurity?.pendingApproval?.id, state.config?.adminSecurity?.pendingApproval?.status]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -220,7 +237,7 @@ export default function AuthPage() {
           termSections,
           permissions: {}, allowedSubjects: [], suspended: false, streakCount: 0, createdAt: new Date().toISOString()
         };
-        updateState((prev) => ({ ...prev, users: { ...prev.users, [key]: newUser } }), { immediate: true });
+        updateState((prev) => { const cleaned = purgeUserFromStateObj(prev, key); return { ...cleaned, users: { ...cleaned.users, [key]: newUser } }; }, { immediate: true });
         setRecoveryModal({ key, fullName: newUser.fullName, studentId, recCode });
       } finally {
         setBusy(false);

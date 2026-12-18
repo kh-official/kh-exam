@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from './context/AppContext';
+import { broadcastLiveSignal } from './services/dataService';
 import Sidebar from './components/layout/Sidebar';
 import Header from './components/layout/Header';
 import BottomNav from './components/layout/BottomNav';
@@ -48,6 +49,7 @@ export default function App() {
   const respondAdminReq = async (decision) => {
     if (!pendingAdminReq) return;
     setHandledReqIds((prev) => ({ ...prev, [pendingAdminReq.id]: true }));
+    const reqId = pendingAdminReq.id;
     updateState((prev) => ({
       ...prev,
       config: {
@@ -58,6 +60,7 @@ export default function App() {
         }
       }
     }), { immediate: true });
+    broadcastLiveSignal('admin_approval_res', { reqId, status: decision });
     showToast(decision === 'approved' ? 'تمت الموافقة والسماح بالدخول ✓' : 'تم رفض طلب الدخول وإيقافه ⛔', decision === 'approved' ? 'success' : 'warning');
   };
 

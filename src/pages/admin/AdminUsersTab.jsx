@@ -1,4 +1,4 @@
-import { broadcastLiveSignal } from '../../services/dataService';
+import { broadcastLiveSignal, purgeUserFromStateObj, purgeUserFromAutoBackup, deleteUserDataFromSupabase } from '../../services/dataService';
 import React, { useState } from 'react';
 import { UserPlus, Ban, CheckCircle2, Eye, Shield, KeyRound, Trash2, ArrowUpCircle, ArrowDownCircle, Construction, UserCheck, UserX } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
@@ -159,13 +159,11 @@ export default function AdminUsersTab() {
   };
 
   const deleteUser = (u) => {
-    updateState((prev) => {
-      const next = { ...prev.users };
-      delete next[u.userKey];
-      return { ...prev, users: next };
-    }, { immediate: true });
+    updateState((prev) => purgeUserFromStateObj(prev, u.userKey), { immediate: true });
+    purgeUserFromAutoBackup(u.userKey);
+    deleteUserDataFromSupabase(u.userKey);
     broadcastLiveSignal('user_del', { userKey: u.userKey });
-    showToast('تم حذف الحساب نهائياً ومزامنته لحظياً', 'info');
+    showToast('تم حذف الحساب نهائياً بكل بياناته ومحاولاته ومن النسخ الاحتياطية التلقائية', 'info');
   };
 
   const generateAdminRecoveryCode = async (u) => {

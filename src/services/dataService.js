@@ -329,3 +329,73 @@ export async function pushAttemptToSupabase(att) {
     });
   } catch {}
 }
+
+export function purgeUserFromStateObj(obj, userKey) {
+  if (!obj || !userKey) return obj;
+  const nextUsers = { ...(obj.users || {}) };
+  delete nextUsers[userKey];
+  const nextAttempts = (obj.attempts || []).filter((a) => a.userKey !== userKey);
+  const nextNotifs = (obj.notifications || []).filter((n) => n.targetUserKey !== userKey);
+  const nextReports = (obj.questionReports || []).filter((r) => r.userKey !== userKey && r.reporterKey !== userKey);
+
+  // Clean personal DM threads/messages involving this deleted user
+  const prevChat = obj.chat || {};
+  const nextDmThreads = { ...(prevChat.dmThreads || {}) };
+  const nextDmMsgs = { ...(prevChat.dmMsgs || {}) };
+  Object.keys(nextDmThreads).forEach((tid) => {
+    const t = nextDmThreads[tid];
+    const involves = t?.studentKey === userKey || t?.userKey === userKey || (Array.isArray(t?.participants) && t.participants.includes(userKey));
+    if (involves) {
+      delete nextDmThreads[tid];
+      delete nextDmMsgs[tid];
+    }
+  });
+
+  // Clean completed daily plan markers for this user
+  const nextDaily = (obj.dailyStudyPlans || []).map((p) => {
+    if (!p?.completedBy || !(userKey in p.completedBy)) return p;
+    const cb = { ...p.completedBy };
+    delete cb[userKey];
+    return { ...p, completedBy: cb };
+  });
+
+  // Clean lesson progress, mistakes bank, and bookmarks for this user
+  const nextLessonProgress = { ...(obj.lessonProgress || {}) };
+  delete nextLessonProgress[userKey];
+  const nextMistakes = { ...(obj.mistakes || {}) };
+  delete nextMistakes[userKey];
+  const nextBookmarks = { ...(obj.bookmarks || {}) };
+  delete nextBookmarks[userKey];
+
+  return {
+    ...obj,
+    users: nextUsers,
+    attempts: nextAttempts,
+    lessonProgress: nextLessonProgress,
+    mistakes: nextMistakes,
+    bookmarks: nextBookmarks,
+    notifications: nextNotifs,
+    questionReports: nextReports,
+    chat: { ...prevChat, dmThreads: nextDmThreads, dmMsgs: nextDmMsgs },
+    dailyStudyPlans: nextDaily,
+  };
+}
+
+export function purgeUserFromAutoBackup(userKey) {
+  if (!userKey) return;
+  try {
+    const raw = localStorage.getItem('kh_exam_auto_backup_latest');
+    if (!raw) return;
+    const snap = JSON.parse(raw);
+    if (!snap?.data) return;
+    snap.data = purgeUserFromStateObj(snap.data, userKey);
+    localStorage.setItem('kh_exam_auto_backup_latest', JSON.stringify(snap));
+  } catch {}
+}
+
+export async function deleteUserDataFromSupabase(userKey) {
+  if (!isSupabaseConfigured || !supabase || !userKey) return;
+  try {
+    await supabase.from('exam_attempts').delete().eq('user_key', userKey);
+  } catch {}
+}

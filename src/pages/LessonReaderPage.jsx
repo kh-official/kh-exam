@@ -292,7 +292,7 @@ export default function LessonReaderPage() {
               <CheckCircle2 className="w-4 h-4" /><span>أتممت دراسة هذا الفصل</span>
             </button>
           )}
-          {(done || isAdmin) && linkedExams.map((ex) => (
+          {done && linkedExams.map((ex) => (
             <div key={ex.id} className="flex items-center gap-1.5">
               <button type="button" onClick={() => startExam(ex, 'study')} className="px-3 py-2 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">
                 📖 مذاكرة: {ex.title}
