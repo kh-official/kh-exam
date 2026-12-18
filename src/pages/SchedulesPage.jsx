@@ -5,7 +5,7 @@ import ExamCountdownBanner from '../components/common/ExamCountdownBanner';
 import { ARABIC_DAYS, SCHEDULE_TYPES, formatTime12h, daysUntilDate } from '../utils/formatters';
 import {
   AGENDA_MILESTONES,
-  getWeekStartSaturday, getNextWeekStartSaturday, formatWeekRangeAr,
+  getWeekStartSaturday, getNextWeekStartSaturday, formatWeekRangeAr, computeDateForDayInWeek, getAcademicDayStatus,
   isLectureVisibleForWeek, isLectureVisibleForStudent, isLectureCanceledForWeek, isExamScheduleVisibleForStudent, formatLectureAudience
 } from '../utils/scheduleHelpers';
 
@@ -112,7 +112,9 @@ export default function SchedulesPage() {
 
           <div className="space-y-3">
             {WEEK_ORDER.map((dayIdx) => {
-              const items = termLectures.filter((l) => l.dayOfWeek === dayIdx).sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
+              const dayIso = computeDateForDayInWeek(activeWeekSat, dayIdx);
+              const dayStatus = getAcademicDayStatus(dayIso, termAgenda);
+              const items = dayStatus.paused ? [] : termLectures.filter((l) => l.dayOfWeek === dayIdx).sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
               const isToday = weekMode === 'current' && todayDay === dayIdx;
               return (
                 <div key={dayIdx} className={`glass-card rounded-2xl p-4 sm:p-5 transition ${isToday ? 'border-2 border-kh-accent bg-kh-accent/5' : ''}`}>
@@ -126,7 +128,15 @@ export default function SchedulesPage() {
                     </span>
                   </div>
 
-                  {!items.length ? (
+                  {dayStatus.paused ? (
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs font-bold flex items-center gap-2">
+                      <span className="text-lg">{dayStatus.icon || '📅'}</span>
+                      <div>
+                        <div className="font-black text-kh-gold">{dayStatus.title}</div>
+                        <div className="text-slate-300 mt-0.5">{dayStatus.reason}</div>
+                      </div>
+                    </div>
+                  ) : !items.length ? (
                     <div className="text-xs font-bold text-slate-400">لا توجد محاضرات أو سكاشن لك في هذا اليوم — استغل الوقت في مراجعة الفصول وحل الامتحانات.</div>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -230,7 +240,7 @@ export default function SchedulesPage() {
                       {item.group && <div className="text-[11px] font-black text-kh-gold">🎯 {formatLectureAudience(item)}</div>}
                       <div className="text-xs font-bold text-slate-400 flex flex-wrap gap-3">
                         <span>📅 {item.examDate}</span>
-                        <span className="inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5 text-kh-accent" />الساعة {formatTime12h(item.examTime)}</span>
+                        <span className="inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5 text-kh-accent" />{item.examEndTime ? `من ${formatTime12h(item.examTime)} إلى ${formatTime12h(item.examEndTime)}` : `الساعة ${formatTime12h(item.examTime)}`}</span>
                       </div>
                       {item.syllabusNotes && (
                         <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0d181c] text-[11px] font-bold text-slate-300">📌 المقرر: {item.syllabusNotes}</div>

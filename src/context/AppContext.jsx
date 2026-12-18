@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   loadLocalState, saveLocalState, loadSessionUserKey, saveSessionUserKey,
-  syncFromSupabase, checkCloudRevAndSync, pushStateToSupabase, pushNotificationToSupabase, pushAttemptToSupabase, isCloudPushBusy, holdIncomingSync, setLiveBroadcastChannel, broadcastLiveSignal, purgeUserFromStateObj, purgeUserFromAutoBackup
+  syncFromSupabase, checkCloudRevAndSync, pushStateToSupabase, pushNotificationToSupabase, pushAttemptToSupabase, isCloudPushBusy, holdIncomingSync, setLiveBroadcastChannel, broadcastLiveSignal, purgeUserFromStateObj, purgeUserFromAutoBackup, subscribeCloudSyncState
 } from '../services/dataService';
 import { isSupabaseConfigured, supabase } from '../services/supabaseClient';
 import { uid } from '../utils/crypto';
@@ -93,6 +93,8 @@ export function AppProvider({ children }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toast, setToast] = useState(null);
   const [cloudMode, setCloudMode] = useState(isSupabaseConfigured ? 'supabase' : 'local');
+  const [cloudSyncStatus, setCloudSyncStatus] = useState('idle');
+  useEffect(() => subscribeCloudSyncState(setCloudSyncStatus), []);
 
   useEffect(() => {
     try {
@@ -180,6 +182,21 @@ export function AppProvider({ children }) {
         stateRef.current = next;
         setState(next);
         saveLocalState(next);
+      })
+      .on('broadcast', { event: 'notif_update' }, ({ payload }) => {
+        if (!payload?.refId) return;
+        const cur = stateRef.current;
+        let updated = false;
+        const nextNotifs = (cur.notifications || []).map((n) => {
+          if (n.refId === payload.refId) {
+            updated = true;
+            return { ...n, title: payload.title ?? n.title, message: payload.message ?? n.message, updatedAt: new Date().toISOString() };
+          }
+          return n;
+        });
+        if (!updated) return;
+        const next = { ...cur, notifications: nextNotifs };
+        holdIncomingSync(4500); stateRef.current = next; setState(next); saveLocalState(next);
       })
       .on('broadcast', { event: 'chat_action' }, ({ payload }) => {
         if (!payload?.type) return;
@@ -373,7 +390,7 @@ export function AppProvider({ children }) {
       .on('broadcast', { event: 'user_del' }, ({ payload }) => {
         if (!payload?.userKey) return;
         const next = purgeUserFromStateObj(stateRef.current, payload.userKey, payload.deletedAt || Date.now());
-        purgeUserFromAutoBackup(payload.userKey);
+        purgeUserFromAutoBackup, subscribeCloudSyncState(payload.userKey);
         try { localStorage.removeItem(`kh_bio_${payload.userKey}`); } catch {}
         holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
         if (loadSessionUserKey() === payload.userKey) {
@@ -581,6 +598,26 @@ export function AppProvider({ children }) {
     pushNotificationToSupabase(notif);
   }, [updateState]);
 
+  const updateLinkedNotification = useCallback((refId, patch = {}) => {
+    if (!refId) return;
+    let matchedNotif = null;
+    updateState((prev) => {
+      const nextNotifs = (prev.notifications || []).map((n) => {
+        if (n.refId === refId) {
+          matchedNotif = { ...n, title: patch.title ?? n.title, message: patch.message ?? n.message, updatedAt: new Date().toISOString() };
+          return matchedNotif;
+        }
+        return n;
+      });
+      if (!matchedNotif) return prev;
+      return { ...prev, notifications: nextNotifs };
+    }, { immediate: true });
+    if (matchedNotif) {
+      broadcastLiveSignal('notif_update', { refId, title: matchedNotif.title, message: matchedNotif.message });
+      pushNotificationToSupabase(matchedNotif);
+    }
+  }, [updateState]);
+
   const isLessonCompleted = useCallback((lessonId) => {
     if (!currentUserKey) return false;
     return Boolean(state.lessonProgress?.[currentUserKey]?.[lessonId]?.completed);
@@ -709,8 +746,8 @@ export function AppProvider({ children }) {
     view, setView, activeSubjectId, setActiveSubjectId, activeLessonId, setActiveLessonId,
     activeExamSession, setActiveExamSession, adminTab, setAdminTab, returnTarget, goBackFromPreview,
     darkMode, setDarkMode, notifOpen, setNotifOpen, sidebarOpen, setSidebarOpen,
-    toast, showToast, cloudMode,
-    login, logout, addNotification,
+    toast, showToast, cloudMode, cloudSyncStatus,
+    login, logout, addNotification, updateLinkedNotification,
     isLessonCompleted, isExamUnlockedByLesson, isExamVisibleToStudent,
     markLessonCompleted, saveLessonLastPage, recordExamAttempt,
     visibleNotifications, unreadNotifCount, unreadChatCount, markAllNotifsRead,

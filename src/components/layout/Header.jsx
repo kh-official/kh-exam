@@ -5,7 +5,7 @@ import { useApp } from '../../context/AppContext';
 export default function Header() {
   const {
     activeTerm, darkMode, setDarkMode, setSidebarOpen,
-    setNotifOpen, unreadNotifCount, cloudMode, isAdmin, view, setView
+    setNotifOpen, unreadNotifCount, cloudMode, cloudSyncStatus, isAdmin, view, setView
   } = useApp();
 
   return (
@@ -44,7 +44,15 @@ export default function Header() {
           }`}
         >
           {cloudMode === 'supabase' ? <Cloud className="w-3.5 h-3.5" /> : <HardDrive className="w-3.5 h-3.5" />}
-          <span>{cloudMode === 'supabase' ? 'Supabase سحابي' : 'وضع محلي تجريبي'}</span>
+          <span>
+            {cloudMode !== 'supabase'
+              ? 'وضع محلي تجريبي'
+              : cloudSyncStatus === 'saving'
+              ? '⏳ جاري الحفظ سحابياً...'
+              : cloudSyncStatus === 'error'
+              ? '⚠️ تعذر الحفظ'
+              : '✓ محفوظ سحابياً'}
+          </span>
         </span>
 
         <button

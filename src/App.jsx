@@ -25,6 +25,8 @@ export default function App() {
   const [pickSection, setPickSection] = useState('1');
   const [pickTrack, setPickTrack] = useState('accounting');
   const [handledReqIds, setHandledReqIds] = useState({});
+  const [dismissedHolIds, setDismissedHolIds] = useState({});
+  const [holPromptEnd, setHolPromptEnd] = useState('');
 
   const needsTrackInModal = Boolean(
     activeTerm?.hasTracks && (
@@ -62,6 +64,36 @@ export default function App() {
     }), { immediate: true });
     broadcastLiveSignal('admin_approval_res', { reqId, status: decision });
     showToast(decision === 'approved' ? 'تمت الموافقة والسماح بالدخول ✓' : 'تم رفض طلب الدخول وإيقافه ⛔', decision === 'approved' ? 'success' : 'warning');
+  };
+
+  // Proactive Admin Prompt 0–2 days before an upcoming official holiday
+  const todayIsoLocal = (() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
+  const upcomingHolidayPrompt = (currentUser?.role === 'super_admin' && activeTerm?.id)
+    ? (() => {
+        const h = getUpcomingHolidayNeedingPrompt(state.academicAgenda?.[activeTerm.id], todayIsoLocal);
+        return h && !dismissedHolIds[h.id] ? h : null;
+      })()
+    : null;
+
+  const confirmUpcomingHolidayRange = (endDateStr) => {
+    if (!upcomingHolidayPrompt || !activeTerm?.id) return;
+    const curAg = state.academicAgenda?.[activeTerm.id] || {};
+    const finalEnd = endDateStr && endDateStr >= upcomingHolidayPrompt.date ? endDateStr : '';
+    const nextHolidays = (curAg.holidays || []).map((h) =>
+      h.id === upcomingHolidayPrompt.id ? { ...h, endDate: finalEnd, rangeConfirmed: true } : h
+    );
+    const nextAgenda = { ...curAg, holidays: nextHolidays, updatedAt: new Date().toISOString() };
+    updateState((prev) => ({
+      ...prev,
+      academicAgenda: { ...(prev.academicAgenda || {}), [activeTerm.id]: nextAgenda }
+    }), { immediate: true });
+    broadcastLiveSignal('agenda_update', { termId: activeTerm.id, agenda: nextAgenda });
+    setDismissedHolIds((prev) => ({ ...prev, [upcomingHolidayPrompt.id]: true }));
+    setHolPromptEnd('');
+    showToast(`تم تأكيد فترة إجازة «${upcomingHolidayPrompt.name}» وإيقاف محاضراتها للطلاب لحظياً ✓`, 'success');
   };
 
   const saveTermSection = (e) => {
@@ -202,6 +234,60 @@ export default function App() {
               </button>
               <button type="button" onClick={() => respondAdminReq('rejected')} className="py-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white font-black">
                 ⛔ رفض الطلب
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Proactive Admin Prompt: Confirm Upcoming Official Holiday Duration */}
+      <Modal
+        open={Boolean(upcomingHolidayPrompt && !pendingAdminReq)}
+        onClose={() => upcomingHolidayPrompt && setDismissedHolIds((prev) => ({ ...prev, [upcomingHolidayPrompt.id]: true }))}
+        title="🌴 تذكير ذكي: إجازة رسمية قريبة"
+      >
+        {upcomingHolidayPrompt && (
+          <div className="space-y-3.5 text-xs">
+            <p className="font-bold text-slate-300 leading-relaxed">
+              إجازة <strong className="text-emerald-400">«{upcomingHolidayPrompt.name}»</strong> تبدأ بتاريخ{' '}
+              <strong className="font-latin text-kh-gold">{upcomingHolidayPrompt.date}</strong>{' '}
+              ({upcomingHolidayPrompt.diffDays === 0 ? 'اليوم' : upcomingHolidayPrompt.diffDays === 1 ? 'غداً' : 'بعد غد'}).
+              الجامعة أعلنتها كام يوم؟ حدد تاريخ النهاية لإيقاف محاضرات الأيام دي تلقائياً للطلاب:
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {[1, 2, 3, 4].map((days) => {
+                const [y, m, d] = upcomingHolidayPrompt.date.split('-').map(Number);
+                const endDt = new Date(y, m - 1, d + (days - 1));
+                const endIso = `${endDt.getFullYear()}-${String(endDt.getMonth() + 1).padStart(2, '0')}-${String(endDt.getDate()).padStart(2, '0')}`;
+                return (
+                  <button
+                    key={days}
+                    type="button"
+                    onClick={() => confirmUpcomingHolidayRange(days === 1 ? '' : endIso)}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/35 font-black"
+                  >
+                    {days === 1 ? 'يوم واحد فقط' : `${days} أيام (حتى ${endIso})`}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="pt-2 border-t border-slate-200 dark:border-[#213840] flex items-end gap-2">
+              <div className="flex-1">
+                <label className="block font-black text-slate-400 mb-1">أو حدد تاريخ النهاية يدوياً (إلى تاريخ):</label>
+                <input
+                  type="date"
+                  min={upcomingHolidayPrompt.date}
+                  value={holPromptEnd}
+                  onChange={(e) => setHolPromptEnd(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => confirmUpcomingHolidayRange(holPromptEnd)}
+                className="px-4 py-2 rounded-xl bg-kh-accent text-[#0c171b] font-black"
+              >
+                حفظ ✓
               </button>
             </div>
           </div>

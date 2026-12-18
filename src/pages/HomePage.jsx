@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Search, CalendarDays, CheckCircle2, BookOpen, Clock, MapPin, Sparkles, ArrowLeft, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ARABIC_DAYS, formatTime12h } from '../utils/formatters';
-import { getWeekStartSaturday, isLectureVisibleForWeek, isLectureVisibleForStudent } from '../utils/scheduleHelpers';
+import { getWeekStartSaturday, isLectureVisibleForWeek, isLectureVisibleForStudent, getAcademicDayStatus } from '../utils/scheduleHelpers';
 import { computeFirstAttemptLeaderboard } from '../utils/grading';
 import ExamCountdownBanner from '../components/common/ExamCountdownBanner';
 
@@ -30,15 +30,19 @@ export default function HomePage() {
       .sort((a, b) => (a.publishAt || '').localeCompare(b.publishAt || ''));
   }, [state.exams, activeTermSubjectIds, todayIso]);
 
+  const termAgenda = state.academicAgenda?.[activeTerm?.id] || {};
+  const todayAcademicStatus = useMemo(() => getAcademicDayStatus(todayIso, termAgenda), [todayIso, termAgenda]);
+
   // Today's University Lectures (filtered by current week + student's Group & Section)
   const todayLectures = useMemo(() => {
+    if (todayAcademicStatus.paused) return [];
     const thisSat = getWeekStartSaturday();
     return (state.lecturesSchedule || [])
       .filter((l) => l.termId === activeTerm?.id && l.dayOfWeek === todayDay)
       .filter((l) => isLectureVisibleForWeek(l, thisSat))
       .filter((l) => isLectureVisibleForStudent(l, currentUser, activeTerm?.id))
       .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
-  }, [state.lecturesSchedule, activeTerm, todayDay, currentUser]);
+  }, [state.lecturesSchedule, activeTerm, todayDay, currentUser, todayAcademicStatus.paused]);
 
   // Today's Study Plan
   const todayPlan = useMemo(() => {
@@ -100,7 +104,15 @@ export default function HomePage() {
             </button>
           </div>
 
-          {!todayLectures.length ? (
+          {todayAcademicStatus.paused ? (
+            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/35 flex items-center gap-3">
+              <span className="text-2xl">{todayAcademicStatus.icon || '📅'}</span>
+              <div>
+                <div className="font-black text-sm text-kh-gold">{todayAcademicStatus.title}</div>
+                <div className="text-xs font-bold text-slate-300 mt-0.5">{todayAcademicStatus.reason}</div>
+              </div>
+            </div>
+          ) : !todayLectures.length ? (
             <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center gap-3">
               <span className="text-2xl">☕</span>
               <div>

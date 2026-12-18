@@ -188,3 +188,124 @@ export function isLectureCanceledForWeek(lec, weekStartSat) {
   if (!lec.canceledWeekStart) return true;
   return lec.canceledWeekStart === weekStartSat;
 }
+
+function addDaysIso(iso, days) {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '';
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + days);
+  return toLocalIso(dt);
+}
+
+/**
+ * Evaluates whether regular lectures/sections are paused on a given ISO date ('YYYY-MM-DD')
+ * based on the term's Academic Agenda & Official Holidays:
+ * - Official Holiday (single day or multi-day range date..endDate) -> PAUSED
+ * - Before termStart -> PAUSED
+ * - After lastLecture or termEnd -> PAUSED
+ * - Midterm week (midtermStart .. +6 days) -> PAUSED (Midterm exams only)
+ * - Practical / Carryover week (practicalStart / carryoverStart .. +6 days) -> PAUSED
+ * - Finals (finalStart onwards) -> PAUSED
+ * - Quizzes weeks -> ACTIVE (lectures & sections continue normally alongside quizzes!)
+ */
+export function getAcademicDayStatus(dateIso, termAgenda = {}) {
+  if (!dateIso || !termAgenda) return { paused: false };
+
+  // 1. Official Holidays (supports single day OR multi-day range date .. endDate)
+  const holidays = Array.isArray(termAgenda.holidays) ? termAgenda.holidays : [];
+  for (const h of holidays) {
+    if (!h?.date) continue;
+    const end = h.endDate && h.endDate >= h.date ? h.endDate : h.date;
+    if (dateIso >= h.date && dateIso <= end) {
+      const rangeLabel = end > h.date ? ` (${h.date} إلى ${end})` : ` (${h.date})`;
+      return {
+        paused: true,
+        type: 'holiday',
+        icon: '🌴',
+        title: `إجازة رسمية — ${h.name}`,
+        reason: `عطلة رسمية${rangeLabel} — لا توجد محاضرات أو سكاشن في هذا اليوم.`
+      };
+    }
+  }
+
+  // 2. Before Term Start
+  if (termAgenda.termStart && dateIso < termAgenda.termStart) {
+    return {
+      paused: true,
+      type: 'before_term',
+      icon: '⏳',
+      title: 'لم تبدأ المحاضرات بعد',
+      reason: `يبدأ جدول المحاضرات والسكاشن تلقائياً مع بداية الفصل الدراسي (${termAgenda.termStart}).`
+    };
+  }
+
+  // 3. Finals period
+  if (termAgenda.finalStart && dateIso >= termAgenda.finalStart) {
+    return {
+      paused: true,
+      type: 'final',
+      icon: '🏆',
+      title: 'فترة امتحانات الفاينل (نهاية الفصل)',
+      reason: 'توقفت المحاضرات والسكاشن تلقائياً — التركيز على جدول امتحانات الفاينل. بالتوفيق!'
+    };
+  }
+
+  // 4. Practical / Carryover exams week (typically the week before Finals)
+  const pracStart = termAgenda.practicalStart || '';
+  const carryStart = termAgenda.carryoverStart || '';
+  const inPrac = pracStart && dateIso >= pracStart && dateIso <= addDaysIso(pracStart, 6);
+  const inCarry = carryStart && dateIso >= carryStart && dateIso <= addDaysIso(carryStart, 6);
+  if (inPrac || inCarry) {
+    return {
+      paused: true,
+      type: 'practical',
+      icon: '🔬',
+      title: 'أسبوع الامتحانات العملية والتخلفات',
+      reason: 'تتوقف المحاضرات والسكاشن تلقائياً خلال أسبوع العملي والتخلفات — راجع جدول الامتحانات.'
+    };
+  }
+
+  // 5. After Last Lecture / Term End
+  const endBound = termAgenda.lastLecture || termAgenda.termEnd || '';
+  if (endBound && dateIso > endBound) {
+    return {
+      paused: true,
+      type: 'after_term',
+      icon: '🏁',
+      title: 'انتهت المحاضرات والسكاشن لهذا الفصل',
+      reason: 'تم إيقاف جدول المحاضرات والسكاشن تلقائياً بعد آخر محاضرة — استغل الوقت في المراجعة وحل الامتحانات.'
+    };
+  }
+
+  // 6. Midterm Week (7 days: midtermStart .. +6 days)
+  if (termAgenda.midtermStart && dateIso >= termAgenda.midtermStart && dateIso <= addDaysIso(termAgenda.midtermStart, 6)) {
+    return {
+      paused: true,
+      type: 'midterm',
+      icon: '📘',
+      title: 'أسبوع امتحانات الميدتيرم',
+      reason: 'تتوقف المحاضرات والسكاشن خلال أسبوع الميدتيرم — راجع جدول الميدتيرم فقط.'
+    };
+  }
+
+  return { paused: false };
+}
+
+/**
+ * Finds an upcoming official holiday 0..2 days away whose multi-day range hasn't been confirmed yet,
+ * so Super Admin gets a proactive prompt asking how many days the university announced.
+ */
+export function getUpcomingHolidayNeedingPrompt(termAgenda = {}, todayIso) {
+  if (!todayIso || !Array.isArray(termAgenda?.holidays)) return null;
+  const [ty, tm, td] = todayIso.split('-').map(Number);
+  const todayDt = new Date(ty, tm - 1, td);
+  for (const h of termAgenda.holidays) {
+    if (!h?.date || h.rangeConfirmed) continue;
+    const [hy, hm, hd] = h.date.split('-').map(Number);
+    const holDt = new Date(hy, hm - 1, hd);
+    const diffDays = Math.round((holDt - todayDt) / (24 * 60 * 60 * 1000));
+    if (diffDays >= 0 && diffDays <= 2) {
+      return { ...h, diffDays };
+    }
+  }
+  return null;
+}

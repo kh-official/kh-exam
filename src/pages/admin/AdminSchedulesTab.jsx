@@ -11,7 +11,7 @@ import {
 import { uid } from '../../utils/crypto';
 
 export default function AdminSchedulesTab() {
-  const { state, updateState, activeTerm, activeTermSubjects, addNotification, showToast } = useApp();
+  const { state, updateState, activeTerm, activeTermSubjects, addNotification, updateLinkedNotification, showToast } = useApp();
   const [subTab, setSubTab] = useState('lectures'); // lectures | exam_sched | agenda | daily
   const [filterGroup, setFilterGroup] = useState('all');
 
@@ -23,6 +23,7 @@ export default function AdminSchedulesTab() {
   const [eSub, setESub] = useState(activeTermSubjects[0]?.id || '');
   const [eDate, setEDate] = useState(new Date().toISOString().slice(0, 10));
   const [eTime, setETime] = useState('10:00');
+  const [eEndTime, setEEndTime] = useState('12:00');
   const [eNotes, setENotes] = useState('');
   const [ibnUrl, setIbnUrl] = useState(state.config?.ibnAlHaythamUrl || '');
   const [qAutoType, setQAutoType] = useState('quiz1');
@@ -76,6 +77,8 @@ export default function AdminSchedulesTab() {
   // Official Holidays inside Academic Term Agenda
   const [holName, setHolName] = useState('');
   const [holDate, setHolDate] = useState('');
+  const [holEndDate, setHolEndDate] = useState('');
+  const [editHol, setEditHol] = useState(null);
   const termHolidays = state.academicAgenda?.[activeTerm?.id]?.holidays || [];
 
   const handleResetAgenda = () => {
@@ -95,7 +98,8 @@ export default function AdminSchedulesTab() {
 
   const handleAddHoliday = () => {
     if (!activeTerm?.id || !holName.trim() || !holDate) return showToast('أدخل اسم الإجازة وتاريخها أولاً', 'warning');
-    const newHol = { id: uid('hol'), name: holName.trim(), date: holDate };
+    const finalEnd = holEndDate && holEndDate >= holDate ? holEndDate : '';
+    const newHol = { id: uid('hol'), name: holName.trim(), date: holDate, endDate: finalEnd, rangeConfirmed: Boolean(finalEnd) };
     const nextHolidays = [...termHolidays, newHol].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
     const nextAgenda = { ...(state.academicAgenda?.[activeTerm.id] || {}), holidays: nextHolidays, updatedAt: new Date().toISOString() };
     updateState((prev) => ({
@@ -103,8 +107,24 @@ export default function AdminSchedulesTab() {
       academicAgenda: { ...(prev.academicAgenda || {}), [activeTerm.id]: nextAgenda }
     }), { immediate: true });
     broadcastLiveSignal('agenda_update', { termId: activeTerm.id, agenda: nextAgenda });
-    setHolName(''); setHolDate('');
-    showToast('تمت إضافة الإجازة الرسمية للأجندة لحظياً ✓', 'success');
+    setHolName(''); setHolDate(''); setHolEndDate('');
+    showToast('تمت إضافة الإجازة الرسمية وتحديث الجدول تلقائياً لحظياً ✓', 'success');
+  };
+
+  const handleSaveEditHoliday = (e) => {
+    e.preventDefault();
+    if (!activeTerm?.id || !editHol || !editHol.name?.trim() || !editHol.date) return;
+    const finalEnd = editHol.endDate && editHol.endDate >= editHol.date ? editHol.endDate : '';
+    const updated = { ...editHol, name: editHol.name.trim(), endDate: finalEnd, rangeConfirmed: true };
+    const nextHolidays = termHolidays.map((h) => (h.id === updated.id ? updated : h)).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+    const nextAgenda = { ...(state.academicAgenda?.[activeTerm.id] || {}), holidays: nextHolidays, updatedAt: new Date().toISOString() };
+    updateState((prev) => ({
+      ...prev,
+      academicAgenda: { ...(prev.academicAgenda || {}), [activeTerm.id]: nextAgenda }
+    }), { immediate: true });
+    broadcastLiveSignal('agenda_update', { termId: activeTerm.id, agenda: nextAgenda });
+    setEditHol(null);
+    showToast('تم تحديث تواريخ الإجازة الرسمية ومزامنتها لحظياً ✓', 'success');
   };
 
   const handleDeleteHoliday = (holId) => {
@@ -158,8 +178,15 @@ export default function AdminSchedulesTab() {
       examSchedules: (prev.examSchedules || []).map((x) => (x.id === editExamSch.id ? { ...editExamSch } : x))
     }), { immediate: true });
     broadcastLiveSignal('sched_upsert', { kind: 'exam', item: { ...editExamSch } });
+    const subName = state.subjects.find((s) => s.id === editExamSch.subjectId)?.name || '';
+    const typeLbl = SCHEDULE_TYPES.find((t) => t.id === editExamSch.scheduleType)?.label || '';
+    const timeTxt = editExamSch.examEndTime ? `من ${formatTime12h(editExamSch.examTime)} إلى ${formatTime12h(editExamSch.examEndTime)}` : `الساعة ${formatTime12h(editExamSch.examTime)}`;
+    updateLinkedNotification(editExamSch.id, {
+      title: `🗓️ تحديث جدول الامتحانات (${typeLbl})`,
+      message: `موعد ${typeLbl} لمادة ${subName} بتاريخ ${editExamSch.examDate} (${timeTxt})${editExamSch.syllabusNotes ? ` — المقرر: ${editExamSch.syllabusNotes}` : ''} — راجع نظام ابن الهيثم لمعرفة مكان اللجنة.`
+    });
     setEditExamSch(null);
-    showToast('تم حفظ تعديلات موعد الامتحان الرسمي ومزامنتها لحظياً ✓', 'success');
+    showToast('تم حفظ تعديلات الموعد وتحديث إشعار الطلاب لحظياً ✓', 'success');
   };
 
   // Quick Makeup Modal
@@ -225,14 +252,39 @@ export default function AdminSchedulesTab() {
   const addExamSchedule = (e) => {
     e.preventDefault();
     if (!eSub || !eDate) return;
-    const rec = { id: uid('esch'), termId: activeTerm.id, scheduleType: eType, subjectId: eSub, examDate: eDate, examTime: eTime, syllabusNotes: eNotes.trim() };
+    const UNIFIED_SINGLE_TYPES = ['final', 'midterm', 'practical', 'makeup'];
+    if (UNIFIED_SINGLE_TYPES.includes(eType)) {
+      const existing = (state.examSchedules || []).find(
+        (x) => x.termId === activeTerm.id && x.scheduleType === eType && x.subjectId === eSub
+      );
+      if (existing) {
+        const typeLbl = SCHEDULE_TYPES.find((t) => t.id === eType)?.label || '';
+        setEditExamSch({ ...existing });
+        return showToast(`⚠️ هذه المادة مضافة بالفعل في جدول «${typeLbl}» — تم فتح نافذة تعديلها مباشرة`, 'warning');
+      }
+    }
+    const rec = {
+      id: uid('esch'),
+      termId: activeTerm.id,
+      scheduleType: eType,
+      subjectId: eSub,
+      examDate: eDate,
+      examTime: eTime,
+      examEndTime: eEndTime || '',
+      syllabusNotes: eNotes.trim()
+    };
     updateState((prev) => ({ ...prev, examSchedules: [...(prev.examSchedules || []), rec] }), { immediate: true });
     broadcastLiveSignal('sched_upsert', { kind: 'exam', item: rec });
     const subName = state.subjects.find((s) => s.id === eSub)?.name || '';
     const typeLbl = SCHEDULE_TYPES.find((t) => t.id === eType)?.label || '';
-    addNotification({ title: `🗓️ تحديث جدول الامتحانات (${typeLbl})`, message: `موعد ${typeLbl} لمادة ${subName} بتاريخ ${eDate} — راجع نظام ابن الهيثم لمعرفة مكان اللجنة.` });
+    const timeTxt = rec.examEndTime ? `من ${formatTime12h(rec.examTime)} إلى ${formatTime12h(rec.examEndTime)}` : `الساعة ${formatTime12h(rec.examTime)}`;
+    addNotification({
+      refId: rec.id,
+      title: `🗓️ تحديث جدول الامتحانات (${typeLbl})`,
+      message: `موعد ${typeLbl} لمادة ${subName} بتاريخ ${eDate} (${timeTxt})${rec.syllabusNotes ? ` — المقرر: ${rec.syllabusNotes}` : ''} — راجع نظام ابن الهيثم لمعرفة مكان اللجنة.`
+    });
     setENotes('');
-    showToast('تمت إضافة الموعد لجدول الامتحانات وإشعار الطلاب ✓', 'success');
+    showToast('تمت إضافة الموعد لجدول الامتحانات وإشعار الطلاب لحظياً ✓', 'success');
   };
 
   const saveAcademicAgenda = (e) => {
@@ -656,8 +708,12 @@ export default function AdminSchedulesTab() {
               <input type="date" value={eDate} onChange={(e) => setEDate(e.target.value)} required className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
             </div>
             <div>
-              <label className="block text-[11px] font-black text-kh-accent mb-1">⏰ وقت بداية الامتحان</label>
+              <label className="block text-[11px] font-black text-kh-accent mb-1">⏰ وقت بداية الامتحان (من)</label>
               <input type="time" value={eTime} onChange={(e) => setETime(e.target.value)} required className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-black text-kh-gold mb-1">⏱️ وقت نهاية الامتحان (إلى)</label>
+              <input type="time" value={eEndTime} onChange={(e) => setEEndTime(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
             </div>
             <div className="sm:col-span-2">
               <label className="block text-[11px] font-black text-slate-400 mb-1">المقرر المطلوب في الامتحان (مكان اللجنة يظهر تلقائياً بتذكير نظام ابن الهيثم)</label>
@@ -675,7 +731,7 @@ export default function AdminSchedulesTab() {
               return (
                 <div key={item.id} className="glass-card rounded-2xl p-3.5 flex items-center justify-between gap-2">
                   <div className="text-xs font-bold">
-                    <span className="text-kh-gold font-black">[{meta?.label}]</span> {sub?.name} — {item.examDate} (الساعة {formatTime12h(item.examTime)}) {item.group ? `• ${formatLectureAudience(item)}` : ''}
+                    <span className="text-kh-gold font-black">[{meta?.label}]</span> {sub?.name} — {item.examDate} ({item.examEndTime ? `من ${formatTime12h(item.examTime)} إلى ${formatTime12h(item.examEndTime)}` : `الساعة ${formatTime12h(item.examTime)}`}) {item.group ? `• ${formatLectureAudience(item)}` : ''}
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button type="button" onClick={() => setEditExamSch({ ...item })} title="تعديل الموعد" className="p-1.5 rounded-lg bg-sky-500/15 text-sky-300">
@@ -724,9 +780,16 @@ export default function AdminSchedulesTab() {
 
           <div className="pt-4 mt-4 border-t border-slate-200 dark:border-[#213840] space-y-3">
             <div className="font-black text-sm text-emerald-400">🌴 الإجازات والعطلات الرسمية ({termHolidays.length})</div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input value={holName} onChange={(e) => setHolName(e.target.value)} placeholder="اسم الإجازة (مثلاً: عيد الفطر)" className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
-              <input type="date" value={holDate} onChange={(e) => setHolDate(e.target.value)} className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+              <div>
+                <label className="block text-[10px] font-black text-slate-400 mb-0.5">من تاريخ</label>
+                <input type="date" value={holDate} onChange={(e) => setHolDate(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+              </div>
+              <div>
+                <label className="block text-[10px] font-black text-slate-400 mb-0.5">إلى تاريخ (اختياري لعدة أيام)</label>
+                <input type="date" value={holEndDate} min={holDate || undefined} onChange={(e) => setHolEndDate(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+              </div>
             </div>
             <button type="button" onClick={handleAddHoliday} className="px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 border border-emerald-500/35 text-xs font-black inline-flex items-center gap-1">
               <Plus className="w-4 h-4" /><span>إضافة إجازة رسمية للأجندة</span>
@@ -736,9 +799,12 @@ export default function AdminSchedulesTab() {
                 {termHolidays.map((h) => (
                   <div key={h.id} className="p-3 rounded-xl bg-slate-50 dark:bg-[#0d181c] border border-emerald-500/30 flex items-center justify-between gap-2 text-xs">
                     <div>
-                      <div className="font-black text-emerald-400">🌴 {h.name} — <span className="font-latin">{h.date}</span></div>
+                      <div className="font-black text-emerald-400">🌴 {h.name} — <span className="font-latin">{h.endDate && h.endDate > h.date ? `${h.date} ← ${h.endDate}` : h.date}</span></div>
                     </div>
-                    <button type="button" onClick={() => handleDeleteHoliday(h.id)} className="p-1.5 rounded-lg bg-rose-500/15 text-rose-400"><Trash2 className="w-4 h-4" /></button>
+                    <div className="flex items-center gap-1.5">
+                      <button type="button" onClick={() => setEditHol({ ...h })} title="تعديل الإجازة" className="p-1.5 rounded-lg bg-sky-500/15 text-sky-300"><Pencil className="w-4 h-4" /></button>
+                      <button type="button" onClick={() => handleDeleteHoliday(h.id)} className="p-1.5 rounded-lg bg-rose-500/15 text-rose-400"><Trash2 className="w-4 h-4" /></button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -917,14 +983,18 @@ export default function AdminSchedulesTab() {
                 </select>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               <div>
                 <label className="block font-black text-slate-400 mb-1">التاريخ</label>
                 <input type="date" value={editExamSch.examDate || ''} onChange={(e) => setEditExamSch({ ...editExamSch, examDate: e.target.value })} required className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" />
               </div>
               <div>
-                <label className="block font-black text-slate-400 mb-1">الوقت</label>
+                <label className="block font-black text-slate-400 mb-1">من</label>
                 <input type="time" value={editExamSch.examTime || ''} onChange={(e) => setEditExamSch({ ...editExamSch, examTime: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" />
+              </div>
+              <div>
+                <label className="block font-black text-slate-400 mb-1">إلى</label>
+                <input type="time" value={editExamSch.examEndTime || ''} onChange={(e) => setEditExamSch({ ...editExamSch, examEndTime: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" />
               </div>
             </div>
             <div>
@@ -932,6 +1002,28 @@ export default function AdminSchedulesTab() {
               <input value={editExamSch.syllabusNotes || ''} onChange={(e) => setEditExamSch({ ...editExamSch, syllabusNotes: e.target.value })} placeholder="مثلاً: الفصل الأول والثاني" className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" />
             </div>
             <button type="submit" className="w-full py-2.5 rounded-xl bg-kh-gold text-[#0c171b] font-black">حفظ تعديلات الموعد ✓</button>
+          </form>
+        )}
+      </Modal>
+
+      <Modal open={Boolean(editHol)} onClose={() => setEditHol(null)} title="🌴 تعديل الإجازة الرسمية">
+        {editHol && (
+          <form onSubmit={handleSaveEditHoliday} className="space-y-3 text-xs">
+            <div>
+              <label className="block font-black text-slate-400 mb-1">اسم الإجازة</label>
+              <input value={editHol.name || ''} onChange={(e) => setEditHol({ ...editHol, name: e.target.value })} required className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block font-black text-slate-400 mb-1">من تاريخ</label>
+                <input type="date" value={editHol.date || ''} onChange={(e) => setEditHol({ ...editHol, date: e.target.value })} required className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" />
+              </div>
+              <div>
+                <label className="block font-black text-slate-400 mb-1">إلى تاريخ (اختياري)</label>
+                <input type="date" value={editHol.endDate || ''} min={editHol.date || undefined} onChange={(e) => setEditHol({ ...editHol, endDate: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" />
+              </div>
+            </div>
+            <button type="submit" className="w-full py-2.5 rounded-xl bg-emerald-500 text-white font-black">حفظ تعديل الإجازة لحظياً ✓</button>
           </form>
         )}
       </Modal>

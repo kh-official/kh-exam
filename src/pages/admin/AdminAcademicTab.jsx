@@ -99,17 +99,18 @@ export default function AdminAcademicTab() {
     showToast('تم تحديث تخصص المادة ✓', 'info');
   };
 
-  const toggleCancelChapter = (sub, chIdx) => {
+  const toggleCancelChapter = async (sub, chIdx) => {
     const ch = sub.chapters[chIdx];
     const nextCanceled = !ch.canceled;
-    updateState((prev) => ({
+    broadcastLiveSignal('chapter_cancel', { subId: sub.id, chIdx, canceled: nextCanceled });
+    const ok = await updateState((prev) => ({
       ...prev,
       subjects: prev.subjects.map((s) => s.id === sub.id ? {
         ...s,
         chapters: s.chapters.map((c, i) => (i === chIdx ? { ...c, canceled: nextCanceled } : c))
       } : s)
-    }));
-    broadcastLiveSignal('chapter_cancel', { subId: sub.id, chIdx, canceled: nextCanceled });
+    }), { immediate: true });
+    showToast(ok ? (nextCanceled ? `تم إلغاء «${ch.name}» وحفظه سحابياً ✓` : `تم إعادة تفعيل «${ch.name}» وحفظه سحابياً ✓`) : 'تم التحديث محلياً — تأكد من الإنترنت', ok ? 'success' : 'warning');
     if (sub.termId === activeTerm?.id) {
       addNotification({
         title: nextCanceled ? `🚫 إلغاء فصل — ${sub.name}` : `✅ إعادة تفعيل فصل — ${sub.name}`,

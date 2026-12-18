@@ -164,6 +164,29 @@ let _pushInFlight = false;
 let _queuedState = null;
 let _queuedResolvers = [];
 let _syncHoldUntil = 0;
+let _cloudSyncStatus = 'idle'; // idle | saving | saved | error
+const _syncListeners = new Set();
+
+function emitCloudSyncStatus(status) {
+  _cloudSyncStatus = status;
+  _syncListeners.forEach((fn) => { try { fn(status); } catch {} });
+}
+
+export function subscribeCloudSyncState(cb) {
+  _syncListeners.add(cb);
+  try { cb(_cloudSyncStatus); } catch {}
+  return () => { _syncListeners.delete(cb); };
+}
+
+if (typeof window !== 'undefined' && !window.__khBeforeUnloadWired) {
+  window.__khBeforeUnloadWired = true;
+  window.addEventListener('beforeunload', (e) => {
+    if (_pushInFlight || _queuedState !== null) {
+      e.preventDefault();
+      e.returnValue = 'جاري حفظ التعديلات في السيرفر — انتظر ثانية واحدة قبل الإغلاق أو التحديث.';
+    }
+  });
+}
 
 function setKnownRev(rev) {
   if (rev && rev !== _knownRev) {
@@ -188,6 +211,7 @@ async function _flushPushQueue() {
     _queuedState = null;
     _queuedResolvers = [];
     _pushInFlight = true;
+    emitCloudSyncStatus('saving');
     // Hold incoming background syncs until this upload finishes + 2.5s grace window
     _syncHoldUntil = Date.now() + 3500;
     let ok = false;
@@ -214,7 +238,9 @@ async function _flushPushQueue() {
       ok = true;
       _syncHoldUntil = Date.now() + 1500;
       broadcastLiveSignal('state_rev', { rev });
+      emitCloudSyncStatus('saved');
     } catch (err) {
+      emitCloudSyncStatus('error');
       console.warn('Supabase push warning:', err);
     } finally {
       _pushInFlight = false;
@@ -289,7 +315,7 @@ export async function syncFromSupabase(currentState, forceRefresh = false) {
       mergedRaw.users = mergeUsersPreservingNewerPasswords(currentState.users, mergedRaw.users);
     }
     // Enforce deletion tombstones from BOTH local & cloud so deleted users can NEVER return!
-    mergedRaw = applyDeletedUsersTombstones(mergedRaw, currentState?.deletedUsers || {});
+    mergedRaw = applyDeletedUsersTombstones(mergedRaw, { ...(currentState?.deletedUsers || {}), __lessons: currentState?.deletedLessonIds || {}, __exams: currentState?.deletedExamIds || {} });
     mergedRaw.users = ensureUniqueStudentIds(mergedRaw.users);
     if (remoteRev) setKnownRev(remoteRev);
     saveLocalState(mergedRaw);
@@ -487,5 +513,22 @@ export function applyDeletedUsersTombstones(stateObj, extraDeleted = {}) {
       next = purgeUserFromStateObj(next, uKey, delTs);
     }
   });
+  // Also enforce content deletion tombstones (lessons & exams) so fast refreshes never bring deleted content back!
+  const deletedLessonIds = mergeDeletedTombstones(extraDeleted?.__lessons || {}, stateObj.deletedLessonIds);
+  const deletedExamIds = mergeDeletedTombstones(extraDeleted?.__exams || {}, stateObj.deletedExamIds);
+  if (Object.keys(deletedLessonIds).length) {
+    next = {
+      ...next,
+      deletedLessonIds,
+      lessons: (next.lessons || []).filter((l) => !deletedLessonIds[l.id])
+    };
+  }
+  if (Object.keys(deletedExamIds).length) {
+    next = {
+      ...next,
+      deletedExamIds,
+      exams: (next.exams || []).filter((e) => !deletedExamIds[e.id])
+    };
+  }
   return next;
 }
