@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from './context/AppContext';
+import { getUpcomingHolidayNeedingPrompt } from './utils/scheduleHelpers';
 import { broadcastLiveSignal } from './services/dataService';
 import Sidebar from './components/layout/Sidebar';
 import Header from './components/layout/Header';
