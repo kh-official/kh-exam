@@ -71,7 +71,7 @@ export default function SubjectPage() {
     const firstByUser = {};
     (state.attempts || []).filter((a) => a.examId === examId).forEach((a) => {
       const u = state.users[a.userKey];
-      if (u && (u.role === 'super_admin' || u.role === 'sub_admin')) return;
+      if (!u || u.role === 'super_admin' || u.role === 'sub_admin') return;
       if (!firstByUser[a.userKey] || getAttemptTime(a) <= getAttemptTime(firstByUser[a.userKey])) firstByUser[a.userKey] = a;
     });
     return Object.values(firstByUser).sort((a, b) => b.pct - a.pct || (a.durationSec || 9999) - (b.durationSec || 9999)).slice(0, 10);

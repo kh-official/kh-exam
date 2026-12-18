@@ -35,7 +35,7 @@ export function computeFirstAttemptLeaderboard({ attempts, users, activeTermSubj
     if (subjectId !== 'all' && att.subjectId !== subjectId) return;
 
     const u = users[att.userKey];
-    if (u && (u.role === 'super_admin' || u.role === 'sub_admin')) return;
+    if (!u || u.role === 'super_admin' || u.role === 'sub_admin') return;
 
     if (!byUser[att.userKey]) {
       byUser[att.userKey] = {

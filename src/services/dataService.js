@@ -82,8 +82,8 @@ function ensureAll8Terms(state, seed) {
  * a newer passwordHash set on another device.
  */
 function mergeUsersPreservingNewerPasswords(baseUsers = {}, incomingUsers = {}) {
-  const merged = { ...baseUsers, ...incomingUsers };
-  Object.keys(baseUsers).forEach((k) => {
+  const merged = { ...incomingUsers };
+  Object.keys(incomingUsers).forEach((k) => {
     const b = baseUsers[k];
     const inc = incomingUsers[k];
     if (b && inc && (b.passwordUpdatedAt || 0) > (inc.passwordUpdatedAt || 0)) {

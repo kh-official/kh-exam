@@ -187,9 +187,12 @@ export default function AuthPage() {
         const usersMap = freshState?.users || state.users;
         const rec = usersMap[key];
         const hash = await sha256(password);
-        if (!rec || rec.passwordHash !== hash) {
+        if (!rec) {
+          return showToast('هذا الحساب غير موجود أو تم حذفه — يرجى إنشاء حساب جديد', 'error');
+        }
+        if (rec.passwordHash !== hash) {
           if (key === 'kh') logKhAttempt('wrong_password', 'كلمة مرور خاطئة');
-          return showToast('اسم المستخدم أو كلمة المرور غير صحيحة', 'error');
+          return showToast('كلمة المرور غير صحيحة', 'error');
         }
         if (rec.suspended && rec.role !== 'super_admin') return showToast('حسابك مجمد مؤقتاً من الإدارة', 'error');
         const sec = freshState?.config?.adminSecurity || state.config?.adminSecurity;
