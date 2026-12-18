@@ -9,7 +9,7 @@ import { uid } from '../utils/crypto';
 export default function ExamRunnerPage() {
   const {
     state, updateState, activeExamSession, setActiveExamSession, currentUser,
-    currentUserKey, recordExamAttempt, addNotification, showToast, openSubject, startExam
+    currentUserKey, recordExamAttempt, addNotification, showToast, goBackFromPreview, startExam
   } = useApp();
 
   if (!activeExamSession) return null;
@@ -39,7 +39,16 @@ export default function ExamRunnerPage() {
     if (submittedResult || !currentUserKey) return;
     updateState((prev) => ({
       ...prev,
-      drafts: { ...(prev.drafts || {}), [draftKey]: { answers, currentIdx: idx, remainingSec: secLeft, updatedAt: new Date().toISOString() } }
+      drafts: {
+        ...(prev.drafts || {}),
+        [draftKey]: {
+          answers,
+          currentIdx: idx,
+          remainingSec: secLeft,
+          shuffledQuestions: questions,
+          updatedAt: new Date().toISOString()
+        }
+      }
     }));
   }, [answers, idx]);
 
@@ -49,6 +58,7 @@ export default function ExamRunnerPage() {
     const wrongQuestions = [];
     const topicStats = {};
     questions.forEach((q, qi) => {
+      const origQi = typeof q.origIdx === 'number' ? q.origIdx : qi;
       const topic = q.topic || 'عام';
       if (!topicStats[topic]) topicStats[topic] = { correct: 0, total: 0 };
       topicStats[topic].total += 1;
@@ -56,8 +66,8 @@ export default function ExamRunnerPage() {
         correct += 1;
         topicStats[topic].correct += 1;
       } else {
-        wrongQIds.push(qi);
-        wrongQuestions.push({ qIdx: qi, q: q.q, options: q.options, correct: q.correct, explanation: q.explanation || '' });
+        wrongQIds.push(origQi);
+        wrongQuestions.push({ qIdx: origQi, origIdx: origQi, q: q.q, options: q.options, correct: q.correct, explanation: q.explanation || '' });
       }
     });
     const total = questions.length;
@@ -74,13 +84,14 @@ export default function ExamRunnerPage() {
   };
 
   const toggleBookmark = (q, qi) => {
+    const origQi = typeof q?.origIdx === 'number' ? q.origIdx : qi;
     const myBms = state.bookmarks?.[currentUserKey] || [];
-    const exists = myBms.some((b) => b.examId === exam.id && b.qIdx === qi);
+    const exists = myBms.some((b) => b.examId === exam.id && b.qIdx === origQi);
     updateState((prev) => {
       const cur = prev.bookmarks?.[currentUserKey] || [];
       const next = exists
-        ? cur.filter((b) => !(b.examId === exam.id && b.qIdx === qi))
-        : [{ id: uid('bm'), examId: exam.id, examTitle: exam.title, qIdx: qi, q: q.q, options: q.options, correct: q.correct, explanation: q.explanation || '' }, ...cur];
+        ? cur.filter((b) => !(b.examId === exam.id && b.qIdx === origQi))
+        : [{ id: uid('bm'), examId: exam.id, examTitle: exam.title, qIdx: origQi, origIdx: origQi, q: q.q, options: q.options, correct: q.correct, explanation: q.explanation || '' }, ...cur];
       return { ...prev, bookmarks: { ...(prev.bookmarks || {}), [currentUserKey]: next } };
     });
     showToast(exists ? 'تمت إزالة السؤال من المحفوظات' : 'تم حفظ السؤال للمراجعة لاحقاً 🔖', 'info');
@@ -119,14 +130,15 @@ export default function ExamRunnerPage() {
     e.preventDefault();
     if (!reportTarget || !reportNote.trim()) return;
     const { q, qi } = reportTarget;
+    const origQi = typeof q?.origIdx === 'number' ? q.origIdx : qi;
     const rep = {
-      id: uid('rep'), examId: exam.id, examTitle: exam.title, qIdx: qi,
+      id: uid('rep'), examId: exam.id, examTitle: exam.title, qIdx: origQi,
       qPreview: String(q.q || '').slice(0, 80), note: reportNote.trim(),
       byKey: currentUserKey, byName: currentUser?.fullName || currentUserKey,
       resolved: false, adminReply: '', createdAt: new Date().toISOString()
     };
-    updateState((prev) => ({ ...prev, questionReports: [rep, ...(prev.questionReports || [])] }));
-    addNotification({ title: `🚩 بلاغ خطأ في سؤال — ${exam.title}`, message: `أبلغ ${rep.byName} عن السؤال #${qi + 1}: ${rep.note}`, examId: exam.id, targetUserKey: 'kh' });
+    updateState((prev) => ({ ...prev, questionReports: [rep, ...(prev.questionReports || [])] }), { immediate: true });
+    addNotification({ title: `🚩 بلاغ خطأ في سؤال — ${exam.title}`, message: `أبلغ ${rep.byName} عن السؤال الأصلي #${origQi + 1}: ${rep.note}`, examId: exam.id, targetUserKey: 'kh' });
     setReportTarget(null); setReportNote('');
     showToast('تم إرسال بلاغك للأدمن بنجاح ✓', 'success');
   };
@@ -150,7 +162,7 @@ export default function ExamRunnerPage() {
                 </>
               )}
               <button type="button" onClick={() => saveShareCardPng(att, grade)} className="px-3.5 py-2 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/35 text-xs font-black inline-flex items-center gap-1"><Camera className="w-3.5 h-3.5" /><span>حفظ بطاقة النتيجة</span></button>
-              <button type="button" onClick={() => { setActiveExamSession(null); openSubject(exam.subjectId); }} className="px-3.5 py-2 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black">العودة للمادة</button>
+              <button type="button" onClick={() => goBackFromPreview(exam.subjectId)} className="px-3.5 py-2 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black">العودة للمادة</button>
             </div>
           </div>
 
@@ -174,17 +186,18 @@ export default function ExamRunnerPage() {
   }
 
   const q = questions[idx];
+  const origQi = typeof q?.origIdx === 'number' ? q.origIdx : idx;
   const mins = Math.floor(secLeft / 60);
   const secs = String(secLeft % 60).padStart(2, '0');
   const chosen = answers[idx];
-  const isBookmarked = (state.bookmarks?.[currentUserKey] || []).some((b) => b.examId === exam.id && b.qIdx === idx);
+  const isBookmarked = (state.bookmarks?.[currentUserKey] || []).some((b) => b.examId === exam.id && b.qIdx === origQi);
 
   return (
     <div className="space-y-5 animate-fade max-w-3xl mx-auto">
       <div className="glass-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <button type="button" onClick={() => { setActiveExamSession(null); openSubject(exam.subjectId); }} className="p-2 rounded-xl bg-slate-100 dark:bg-[#192d35]"><ArrowRight className="w-4 h-4" /></button>
-          <div><div className="font-black text-sm">{exam.title}</div><div className="text-[11px] font-bold text-slate-400">سؤال {idx + 1} من {questions.length}</div></div>
+          <button type="button" onClick={() => goBackFromPreview(exam.subjectId)} className="p-2 rounded-xl bg-slate-100 dark:bg-[#192d35]"><ArrowRight className="w-4 h-4" /></button>
+          <div><div className="font-black text-sm">{exam.title}</div><div className="text-[11px] font-bold text-slate-400 flex flex-wrap items-center gap-1.5"><span>سؤال {idx + 1} من {questions.length}</span><span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 text-[10px] font-black">{mode === 'study' ? '📖 وضع المذاكرة (تصحيح فوري)' : '⏱️ وضع المحاكاة (التصحيح بعد التسليم)'}</span><span className="px-1.5 py-0.5 rounded bg-kh-accent/15 text-kh-accent text-[10px] font-black">🔀 خلط ذكي</span></div></div>
         </div>
         <div className="flex items-center gap-2">
           {mode !== 'study' && <span className="px-3 py-1.5 rounded-xl bg-amber-500/15 text-kh-gold font-black font-latin text-xs inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5" />{mins}:{secs}</span>}
@@ -210,11 +223,11 @@ export default function ExamRunnerPage() {
               let cls = 'bg-slate-50 dark:bg-[#0d181c] border-slate-200 dark:border-[#213840] hover:border-kh-accent';
               if (showRight && oi === q.correct) cls = 'bg-emerald-500/20 border-emerald-500 text-emerald-300';
               else if (showRight && isSel && oi !== q.correct) cls = 'bg-rose-500/20 border-rose-500 text-rose-300';
-              else if (isSel) cls = 'bg-kh-accent/20 border-kh-accent text-kh-accent';
+              else if (isSel) cls = 'bg-sky-500/20 border-sky-400 text-sky-300';
               return (
                 <button key={oi} type="button" onClick={() => setAnswers((prev) => ({ ...prev, [idx]: oi }))} className={`w-full text-right p-3.5 rounded-2xl border-2 text-xs sm:text-sm font-extrabold transition flex items-center justify-between gap-2 ${cls}`}>
                   <span>{opt}</span>
-                  {showRight && oi === q.correct && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
+                  {showRight && oi === q.correct && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}{!showRight && isSel && <span className="px-2 py-0.5 rounded-md bg-sky-500/25 text-sky-300 text-[10px] font-black shrink-0">تم الاختيار</span>}
                 </button>
               );
             })}

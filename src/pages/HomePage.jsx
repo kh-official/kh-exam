@@ -4,6 +4,7 @@ import { useApp } from '../context/AppContext';
 import { ARABIC_DAYS, formatTime12h } from '../utils/formatters';
 import { getWeekStartSaturday, isLectureVisibleForWeek, isLectureVisibleForStudent } from '../utils/scheduleHelpers';
 import { computeFirstAttemptLeaderboard } from '../utils/grading';
+import ExamCountdownBanner from '../components/common/ExamCountdownBanner';
 
 export default function HomePage() {
   const {
@@ -85,6 +86,7 @@ export default function HomePage() {
 
   return (
     <div className="space-y-6 animate-fade">
+      <ExamCountdownBanner />
       {/* Smart Hero: Welcome + Rank + Today's University Schedule */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div className="lg:col-span-7 glass-card glass-glow rounded-3xl p-5 flex flex-col justify-between gap-4">

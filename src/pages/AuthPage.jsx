@@ -1,12 +1,12 @@
-import React, { useState, useMemo } from 'react';
-import { Eye, EyeOff, ShieldCheck, UserPlus, LogIn, KeyRound, Sparkles, CheckCircle2, AlertCircle, Fingerprint } from 'lucide-react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { Eye, EyeOff, ShieldCheck, UserPlus, LogIn, KeyRound, Sparkles, CheckCircle2, AlertCircle, Fingerprint, Smartphone } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import Modal from '../components/common/Modal';
-import { sha256, gen6DigitCode, validateFullName, validateUsername, suggestUsernames, checkPasswordStrength, verifyWebAuthnBiometric } from '../utils/crypto';
+import { sha256, uid, gen6DigitCode, validateFullName, validateUsername, suggestUsernames, checkPasswordStrength, verifyWebAuthnBiometric } from '../utils/crypto';
 import { STUDENT_GROUP_OPTIONS, SECTION_NUMBERS } from '../utils/scheduleHelpers';
 
 export default function AuthPage() {
-  const { state, updateState, activeTerm, login, showToast } = useApp();
+  const { state, updateState, syncNow, activeTerm, login, showToast } = useApp();
   const [tab, setTab] = useState('login');
   const [username, setUsername] = useState('');
   const [fullName, setFullName] = useState('');
@@ -16,6 +16,8 @@ export default function AuthPage() {
   const [password, setPassword] = useState('');
   const [password2, setPassword2] = useState('');
   const [showPw, setShowPw] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [recoverBusy, setRecoverBusy] = useState(false);
   const [recoveryModal, setRecoveryModal] = useState(null);
 
   // Forgot Password via 6-Digit Recovery Code Modal
@@ -28,8 +30,14 @@ export default function AuthPage() {
   const [pinPromptUser, setPinPromptUser] = useState(null);
   const [pinInput, setPinInput] = useState('');
   const [subBioUser, setSubBioUser] = useState(null);
+  const [khBioUser, setKhBioUser] = useState(null);
+  const [remoteWait, setRemoteWait] = useState(null);
+
   const quickBioUserKey = typeof localStorage !== 'undefined' ? localStorage.getItem('kh_bio_quick_user') : null;
-  const quickBioUser = quickBioUserKey && state.users?.[quickBioUserKey]?.role === 'student' && state.users?.[quickBioUserKey]?.biometricEnabled ? state.users[quickBioUserKey] : null;
+  const quickBioCredId = quickBioUserKey && typeof localStorage !== 'undefined' ? localStorage.getItem(`kh_bio_${quickBioUserKey}`) : null;
+  const quickBioUser = quickBioUserKey && quickBioCredId && state.users?.[quickBioUserKey]?.role === 'student' && state.users?.[quickBioUserKey]?.biometricEnabled
+    ? state.users[quickBioUserKey]
+    : null;
 
   // Live username check & smart suggestions during student registration
   const cleanKey = username.trim().toLowerCase();
@@ -40,6 +48,96 @@ export default function AuthPage() {
     if (!isUsernameTaken) return [];
     return suggestUsernames(username, state.users || {});
   }, [isUsernameTaken, username, state.users]);
+
+
+  const getDeviceSummary = () => {
+    const ua = navigator.userAgent || '';
+    const isMob = /Android|iPhone|iPad|Mobile/i.test(ua);
+    const os = /Android/i.test(ua) ? 'Android' : /iPhone|iPad/i.test(ua) ? 'iOS' : /Linux/i.test(ua) ? 'Linux' : /Win/i.test(ua) ? 'Windows' : 'OS';
+    const br = /Edg/i.test(ua) ? 'Edge' : /Chrome/i.test(ua) ? 'Chrome' : /Firefox/i.test(ua) ? 'Firefox' : /Safari/i.test(ua) ? 'Safari' : 'Browser';
+    return `${isMob ? 'هاتف/تابلت' : 'كمبيوتر/لاب'} (${os} — ${br})`;
+  };
+
+  const logKhAttemptGlobal = (status, note) => {
+    const entry = { date: new Date().toISOString(), device: getDeviceSummary(), note, status };
+    updateState((prev) => ({
+      ...prev,
+      config: {
+        ...prev.config,
+        adminSecurity: {
+          ...(prev.config?.adminSecurity || {}),
+          loginLogs: [entry, ...(prev.config?.adminSecurity?.loginLogs || [])].slice(0, 30)
+        }
+      }
+    }), { immediate: true });
+  };
+
+  const continueKhStep3 = (target) => {
+    const activeSec = target.sec || state.config?.adminSecurity || {};
+    const isTrusted = typeof localStorage !== 'undefined' && localStorage.getItem('kh_trusted_device') === '1';
+    const hasLocalAdminBio = typeof localStorage !== 'undefined' && Boolean(localStorage.getItem('kh_admin_bio_id'));
+
+    // Step 3(a): Local Biometric if enabled & registered on this device
+    if (activeSec.biometricEnabled && hasLocalAdminBio) {
+      setKhBioUser(target);
+      return;
+    }
+    // Step 3(b): Remote Approval from Trusted Device if enabled and logging in from another device
+    if (activeSec.requireRemoteApproval && !isTrusted) {
+      const reqId = uid('admreq');
+      const reqObj = { id: reqId, device: getDeviceSummary(), status: 'pending', createdAt: new Date().toISOString() };
+      updateState((prev) => ({
+        ...prev,
+        config: {
+          ...prev.config,
+          adminSecurity: { ...(prev.config?.adminSecurity || {}), pendingApproval: reqObj }
+        }
+      }), { immediate: true });
+      setRemoteWait({ ...target, reqId });
+      return;
+    }
+    logKhAttemptGlobal('success', 'دخول ناجح');
+    showToast(`أهلاً بك يا ${target.rec.fullName}`, 'success');
+    login(target.key, target.usersMap);
+  };
+
+  useEffect(() => {
+    if (!remoteWait) return;
+    let active = true;
+    const checkStatus = async () => {
+      const fresh = await syncNow(true);
+      if (!active) return;
+      const pa = (fresh?.config?.adminSecurity || state.config?.adminSecurity)?.pendingApproval;
+      if (!pa || pa.id !== remoteWait.reqId) return;
+      if (pa.status === 'approved') {
+        const t = remoteWait;
+        setRemoteWait(null);
+        updateState((prev) => ({
+          ...prev,
+          config: {
+            ...prev.config,
+            adminSecurity: { ...(prev.config?.adminSecurity || {}), pendingApproval: null }
+          }
+        }), { immediate: true });
+        logKhAttemptGlobal('success', 'دخول بموافقة الهاتف الموثوق');
+        showToast(`تمت الموافقة من هاتفك الموثوق — أهلاً يا ${t.rec.fullName} ✓`, 'success');
+        login(t.key, t.usersMap);
+      } else if (pa.status === 'rejected') {
+        setRemoteWait(null);
+        updateState((prev) => ({
+          ...prev,
+          config: {
+            ...prev.config,
+            adminSecurity: { ...(prev.config?.adminSecurity || {}), pendingApproval: null }
+          }
+        }), { immediate: true });
+        logKhAttemptGlobal('rejected', 'تم رفض طلب الدخول من الهاتف الموثوق');
+        showToast('⛔ تم رفض طلب الدخول من جهازك الموثوق', 'error');
+      }
+    };
+    const timer = setInterval(checkStatus, 2500);
+    return () => { active = false; clearInterval(timer); };
+  }, [remoteWait, state.config?.adminSecurity?.pendingApproval?.status]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -61,71 +159,91 @@ export default function AuthPage() {
             loginLogs: [entry, ...(prev.config?.adminSecurity?.loginLogs || [])].slice(0, 30)
           }
         }
-      }));
+      }), { immediate: true });
     };
 
     if (tab === 'login') {
-      const rec = state.users[key];
-      const hash = await sha256(password);
-      if (!rec || rec.passwordHash !== hash) {
-        if (key === 'kh') logKhAttempt('wrong_password', 'كلمة مرور خاطئة');
-        return showToast('اسم المستخدم أو كلمة المرور غير صحيحة', 'error');
+      setBusy(true);
+      try {
+        // Always pull latest cloud state before checking credentials so cross-device password changes take effect immediately!
+        const freshState = await syncNow(true);
+        const usersMap = freshState?.users || state.users;
+        const rec = usersMap[key];
+        const hash = await sha256(password);
+        if (!rec || rec.passwordHash !== hash) {
+          if (key === 'kh') logKhAttempt('wrong_password', 'كلمة مرور خاطئة');
+          return showToast('اسم المستخدم أو كلمة المرور غير صحيحة', 'error');
+        }
+        if (rec.suspended && rec.role !== 'super_admin') return showToast('حسابك مجمد مؤقتاً من الإدارة', 'error');
+        const sec = freshState?.config?.adminSecurity || state.config?.adminSecurity;
+        if (rec.role === 'super_admin') {
+          if (sec?.requirePin && sec?.pinHash) {
+            setPinPromptUser({ key, rec, sec, usersMap });
+            setPinInput('');
+            return;
+          }
+          continueKhStep3({ key, rec, sec, usersMap });
+          return;
+        }
+        if (rec.role === 'sub_admin' && rec.biometricEnabled && localStorage.getItem(`kh_bio_${key}`)) {
+          setSubBioUser({ key, rec, usersMap });
+          return;
+        }
+        if (rec.role === 'super_admin') logKhAttempt('success', 'دخول ناجح');
+        showToast(`أهلاً بك يا ${rec.fullName}`, 'success');
+        login(key, usersMap);
+      } finally {
+        setBusy(false);
       }
-      if (rec.suspended && rec.role !== 'super_admin') return showToast('حسابك مجمد مؤقتاً من الإدارة', 'error');
-      const sec = state.config?.adminSecurity;
-      if (rec.role === 'super_admin' && sec?.requirePin && sec?.pinHash) {
-        setPinPromptUser({ key, rec });
-        setPinInput('');
-        return;
-      }
-      if (rec.role === 'sub_admin' && rec.biometricEnabled) {
-        setSubBioUser({ key, rec });
-        return;
-      }
-      if (rec.role === 'super_admin') logKhAttempt('success', 'دخول ناجح');
-      showToast(`أهلاً بك يا ${rec.fullName}`, 'success');
-      login(key);
     } else {
       if (!state.config.registrationOpen) return showToast(state.config?.texts?.regClosedMsg || 'تسجيل الحسابات الجديدة مغلق حالياً من قِبل الإدارة.', 'warning');
       if (!validateFullName(fullName)) return showToast('يرجى كتابة الاسم ثلاثياً بالعربية (3 كلمات على الأقل)', 'error');
       if (!validateUsername(username)) {
         return showToast('اسم المستخدم غير صحيح — يجب أن يبدأ بحرف إنجليزي ويتكون من 4 أحرف على الأقل', 'error');
       }
-      if (!validateUsername(username)) {
-        return showToast('اسم المستخدم للطالب يجب أن يبدأ بحرف إنجليزي ويكون 4 أحرف على الأقل (إنجليزي وأرقام فقط)', 'error');
-      }
-      if (state.users[key]) return showToast('اسم المستخدم مسجل مسبقاً — اختر أحد الاقتراحات المتاحة', 'error');
-      if (!checkPasswordStrength(password)) return showToast('كلمة المرور يجب أن تكون 6 أحرف على الأقل وتحتوي على حروف إنجليزية وأرقام', 'error');
-      if (password !== password2) return showToast('كلمتا المرور غير متطابقتين', 'error');
+      setBusy(true);
+      try {
+        const freshState = await syncNow(true);
+        const usersMap = freshState?.users || state.users;
+        if (usersMap[key]) return showToast('اسم المستخدم مسجل مسبقاً — اختر أحد الاقتراحات المتاحة', 'error');
+        if (!checkPasswordStrength(password)) return showToast('كلمة المرور يجب أن تكون 6 أحرف على الأقل وتحتوي على حروف إنجليزية وأرقام', 'error');
+        if (password !== password2) return showToast('كلمتا المرور غير متطابقتين', 'error');
 
-      const recCode = gen6DigitCode();
-      const studentNum = Object.values(state.users).filter((u) => u.role === 'student').length + 101;
-      const studentId = `ST-${studentNum}`;
-      const termSections = activeTerm?.id ? { [activeTerm.id]: { group: stuGroup, section: stuSection } } : {};
-      const newUser = {
-        userKey: key, username: username.trim(), fullName: fullName.trim().replace(/\s+/g, ' '),
-        studentId, passwordHash: await sha256(password), recoveryHash: await sha256(recCode),
-        role: 'student', track: activeTerm?.hasTracks ? track : 'general',
-        termSections,
-        permissions: {}, allowedSubjects: [], suspended: false, streakCount: 0, createdAt: new Date().toISOString()
-      };
-      updateState((prev) => ({ ...prev, users: { ...prev.users, [key]: newUser } }));
-      setRecoveryModal({ key, fullName: newUser.fullName, studentId, recCode });
+        const recCode = gen6DigitCode();
+        const studentNum = Object.values(usersMap).filter((u) => u.role === 'student').length + 101;
+        const studentId = `ST-${studentNum}`;
+        const termSections = activeTerm?.id ? { [activeTerm.id]: { group: stuGroup, section: stuSection } } : {};
+        const newUser = {
+          userKey: key, username: username.trim(), fullName: fullName.trim().replace(/\s+/g, ' '),
+          studentId, passwordHash: await sha256(password), recoveryHash: await sha256(recCode),
+          role: 'student', track: activeTerm?.hasTracks ? track : 'general',
+          termSections,
+          permissions: {}, allowedSubjects: [], suspended: false, streakCount: 0, createdAt: new Date().toISOString()
+        };
+        updateState((prev) => ({ ...prev, users: { ...prev.users, [key]: newUser } }), { immediate: true });
+        setRecoveryModal({ key, fullName: newUser.fullName, studentId, recCode });
+      } finally {
+        setBusy(false);
+      }
     }
   };
 
   const handleRecoverPassword = async (e) => {
     e.preventDefault();
+    setRecoverBusy(true);
+    try {
     const k = fUser.trim().toLowerCase();
-    const rec = state.users[k];
+    const freshState = await syncNow(true);
+    const rec = (freshState?.users || state.users)[k];
     if (!rec) return showToast('اسم المستخدم غير موجود', 'error');
     if (!rec.recoveryHash || (await sha256(fCode.trim())) !== rec.recoveryHash) return showToast('رمز الاستعادة السداسي غير صحيح', 'error');
     if (!checkPasswordStrength(fNewPw)) return showToast('كلمة المرور الجديدة 6 أحرف على الأقل (حروف وأرقام)', 'error');
     if (fNewPw !== fNewPw2) return showToast('كلمتا المرور غير متطابقتين', 'error');
     const hash = await sha256(fNewPw);
-    updateState((prev) => ({ ...prev, users: { ...prev.users, [k]: { ...rec, passwordHash: hash } } }));
+    await updateState((prev) => ({ ...prev, users: { ...prev.users, [k]: { ...rec, passwordHash: hash, passwordUpdatedAt: Date.now() } } }), { immediate: true });
     setForgotOpen(false); setFUser(''); setFCode(''); setFNewPw(''); setFNewPw2('');
-    showToast('تمت استعادة كلمة المرور بنجاح — سجل دخولك الآن ✓', 'success');
+    showToast('تمت استعادة كلمة المرور ومزامنتها سحابياً بنجاح — سجل دخولك الآن ✓', 'success');
+    } finally { setRecoverBusy(false); }
   };
 
   return (
@@ -253,15 +371,19 @@ export default function AuthPage() {
             </div>
           )}
 
-          <button type="submit" className="w-full py-3 rounded-xl bg-kh-accent hover:bg-kh-accentDark text-[#0c171b] text-sm font-black shadow-lg transition">{tab === 'login' ? 'دخول للمنصة ←' : 'إنشاء حسابي الآن ←'}</button>
+          <button type="submit" disabled={busy} className="w-full py-3 rounded-xl bg-kh-accent hover:bg-kh-accentDark text-[#0c171b] text-sm font-black shadow-lg transition disabled:opacity-60">
+            {busy ? 'جاري التحقق والمزامنة...' : (tab === 'login' ? 'دخول للمنصة ←' : 'إنشاء حسابي الآن ←')}
+          </button>
           {tab === 'login' && quickBioUser && !quickBioUser.suspended && (
             <button
               type="button"
               onClick={async () => {
                 try {
-                  await verifyWebAuthnBiometric();
+                  const savedCredId = localStorage.getItem(`kh_bio_${quickBioUser.userKey}`);
+                  await verifyWebAuthnBiometric(savedCredId);
+                  const freshState = await syncNow(true);
                   showToast(`تم الدخول السريع بالبصمة — أهلاً يا ${quickBioUser.fullName} ✓`, 'success');
-                  login(quickBioUser.userKey);
+                  login(quickBioUser.userKey, freshState?.users);
                 } catch (err) {
                   showToast(err.message || 'تعذر التحقق بالبصمة — يمكنك الدخول بكلمة المرور', 'warning');
                 }
@@ -285,6 +407,7 @@ export default function AuthPage() {
         )}
       </div>
 
+      {/* Sub-Admin Step-2 Biometric Modal */}
       <Modal open={Boolean(subBioUser)} onClose={() => setSubBioUser(null)} title="🛡️ الخطوة 2 للأدمن الفرعي: التحقق بالبصمة">
         {subBioUser && (
           <div className="space-y-4 text-center text-xs">
@@ -298,11 +421,12 @@ export default function AuthPage() {
               type="button"
               onClick={async () => {
                 try {
-                  await verifyWebAuthnBiometric();
+                  const savedCredId = localStorage.getItem(`kh_bio_${subBioUser.key}`);
+                  await verifyWebAuthnBiometric(savedCredId);
                   const t = subBioUser;
                   setSubBioUser(null);
                   showToast(`تم التحقق بخطوتين — أهلاً يا ${t.rec.fullName} ✓`, 'success');
-                  login(t.key);
+                  login(t.key, t.usersMap);
                 } catch (err) {
                   showToast(err.message || 'فشل التحقق بالبصمة', 'error');
                 }
@@ -315,16 +439,77 @@ export default function AuthPage() {
         )}
       </Modal>
 
+      {/* Super Admin KH Step-3 Biometric Modal */}
+      <Modal open={Boolean(khBioUser)} onClose={() => setKhBioUser(null)} title="🛡️ الخطوة 3 للأدمن الرئيسي (KH): التحقق بالبصمة">
+        {khBioUser && (
+          <div className="space-y-4 text-center text-xs">
+            <div className="w-14 h-14 rounded-2xl bg-kh-accent/20 text-kh-accent flex items-center justify-center mx-auto">
+              <Fingerprint className="w-8 h-8" />
+            </div>
+            <p className="font-bold text-slate-300">
+              أكمل الخطوة الأخيرة ببصمة الجهاز المسجلة لفتح لوحة تحكم الأدمن الرئيسي <strong>KH</strong>:
+            </p>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const savedAdminCredId = localStorage.getItem('kh_admin_bio_id');
+                  await verifyWebAuthnBiometric(savedAdminCredId);
+                  const t = khBioUser;
+                  setKhBioUser(null);
+                  showToast(`أهلاً بك يا ${t.rec.fullName} ✓`, 'success');
+                  login(t.key, t.usersMap);
+                } catch (err) {
+                  showToast(err.message || 'فشل التحقق بالبصمة', 'error');
+                }
+              }}
+              className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] font-black inline-flex items-center justify-center gap-2"
+            >
+              <Fingerprint className="w-4 h-4" /><span>تأكيد بصمة KH والدخول ←</span>
+            </button>
+          </div>
+        )}
+      </Modal>
+
+
+      {/* Super Admin KH Step-3(b) Remote Approval Waiting Modal */}
+      <Modal
+        open={Boolean(remoteWait)}
+        onClose={() => {
+          setRemoteWait(null);
+          updateState((prev) => ({
+            ...prev,
+            config: { ...prev.config, adminSecurity: { ...(prev.config?.adminSecurity || {}), pendingApproval: null } }
+          }), { immediate: true });
+        }}
+        title="📱 الخطوة 3 (ب): انتظار موافقة جهازك الموثوق"
+      >
+        {remoteWait && (
+          <div className="space-y-4 text-center text-xs">
+            <div className="w-14 h-14 rounded-2xl bg-amber-500/20 text-kh-gold flex items-center justify-center mx-auto animate-pulse">
+              <Smartphone className="w-8 h-8" />
+            </div>
+            <p className="font-bold text-slate-300 leading-relaxed">
+              تم إرسال طلب موافقة فوري إلى جهازك الموثوق ({state.config?.adminSecurity?.trustedDeviceLabel || 'هاتفك الموثوق'}).
+              <br />
+              افتح المنصة من هاتفك واضغط <strong className="text-emerald-400">«موافقة والسماح بالدخول»</strong> ليتم فتح لوحة التحكم هنا تلقائياً...
+            </p>
+            <div className="text-[11px] font-black text-kh-accent">⏳ جاري التحقق من الموافقة تلقائياً كل ثانيتين...</div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Super Admin KH Step-2 PIN Modal */}
       <Modal open={Boolean(pinPromptUser)} onClose={() => setPinPromptUser(null)} title="🔑 التحقق بالرمز السداسي السري (PIN)">
         <form
           onSubmit={async (ev) => {
             ev.preventDefault();
             const h = await sha256(pinInput.trim());
-            if (h !== state.config?.adminSecurity?.pinHash) return showToast('الرمز السداسي غير صحيح', 'error');
+            const activeSec = pinPromptUser?.sec || state.config?.adminSecurity;
+            if (h !== activeSec?.pinHash) return showToast('الرمز السداسي غير صحيح', 'error');
             const target = pinPromptUser;
             setPinPromptUser(null);
-            showToast(`أهلاً بك يا ${target.rec.fullName}`, 'success');
-            login(target.key);
+            continueKhStep3(target);
           }}
           className="space-y-3 text-xs"
         >
@@ -364,7 +549,7 @@ export default function AuthPage() {
               </div>
             )}
           </div>
-          <button type="submit" className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">تعيين كلمة المرور الجديدة ✓</button>
+          <button type="submit" disabled={recoverBusy} className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black disabled:opacity-60">{recoverBusy ? 'جاري استعادة كلمة المرور والمزامنة...' : 'تعيين كلمة المرور الجديدة ✓'}</button>
         </form>
       </Modal>
 
@@ -376,6 +561,7 @@ export default function AuthPage() {
             <div className="p-4 rounded-2xl bg-kh-accent/15 border border-kh-accent/40">
               <div className="text-[11px] font-bold text-slate-300 mb-1">رمز الاستعادة السداسي (احفظه بأمان):</div>
               <div className="text-3xl font-black font-latin tracking-widest text-kh-accent">{recoveryModal.recCode}</div>
+              <button type="button" onClick={() => { navigator.clipboard?.writeText(String(recoveryModal.recCode)); showToast('تم نسخ رمز الاستعادة إلى الحافظة ✓', 'success'); }} className="mt-2.5 px-4 py-1.5 rounded-xl bg-kh-accent/20 hover:bg-kh-accent hover:text-[#0c171b] text-kh-accent text-xs font-black transition">📋 نسخ الرمز السداسي</button>
             </div>
             <button type="button" onClick={() => { const k = recoveryModal.key; setRecoveryModal(null); login(k); }} className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-sm font-black">حفظت الرمز — دخول للمنصة ←</button>
           </div>

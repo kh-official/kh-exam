@@ -1,5 +1,5 @@
 /**
- * Cryptographic, Identity & WebAuthn Biometric Helpers
+ * Cryptographic, Identity & Platform WebAuthn Biometric Helpers
  */
 export async function sha256(text) {
   const enc = new TextEncoder().encode(String(text || ''));
@@ -63,35 +63,80 @@ export function checkPasswordStrength(pw) {
   return s.length >= 6 && /[a-zA-Z]/.test(s) && /\d/.test(s);
 }
 
+function bufToB64(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function b64ToBuf(b64) {
+  const bin = atob(String(b64 || ''));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+/**
+ * Registers the phone/laptop's built-in Fingerprint / Face ID directly
+ * (`authenticatorAttachment: 'platform'`) so Android never asks for NFC/USB keys,
+ * and returns Base64 rawId so subsequent verify calls work 100% reliably!
+ */
 export async function registerWebAuthnBiometric(username) {
   if (!window.PublicKeyCredential || !navigator.credentials) {
     throw new Error('المتصفح لا يدعم الدخول بالبصمة هنا (يتطلب HTTPS أو localhost)');
   }
-  const challenge = new Uint8Array(32);
-  crypto.getRandomValues(challenge);
-  const cred = await navigator.credentials.create({
-    publicKey: {
-      challenge,
-      rp: { name: 'KH EXAM' },
-      user: { id: new TextEncoder().encode(username), name: username, displayName: username },
-      pubKeyCredParams: [{ alg: -7, type: 'public-key' }],
-      authenticatorSelection: { userVerification: 'preferred' },
-      timeout: 60000
-    }
-  });
-  return cred?.id || 'biometric_ok';
-}
-
-export async function verifyWebAuthnBiometric() {
-  if (!window.PublicKeyCredential || !navigator.credentials) {
-    throw new Error('المتصفح لا يدعم التحقق بالبصمة هنا (يتطلب HTTPS أو localhost)');
+  const available = await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable?.().catch(() => true);
+  if (available === false) {
+    throw new Error('هذا الجهاز لا يحتوي على مستشعر بصمة أو Face ID مفعّل في النظام');
   }
   const challenge = new Uint8Array(32);
   crypto.getRandomValues(challenge);
+  const rpId = window.location.hostname || 'localhost';
+  const cred = await navigator.credentials.create({
+    publicKey: {
+      challenge,
+      rp: { name: 'KH EXAM', id: rpId },
+      user: { id: new TextEncoder().encode(String(username || 'user')), name: String(username || 'user'), displayName: String(username || 'user') },
+      pubKeyCredParams: [{ alg: -7, type: 'public-key' }, { alg: -257, type: 'public-key' }],
+      authenticatorSelection: {
+        authenticatorAttachment: 'platform',
+        userVerification: 'required',
+        residentKey: 'preferred'
+      },
+      timeout: 60000
+    }
+  });
+  if (!cred || !cred.rawId) throw new Error('تم إلغاء تسجيل البصمة');
+  return bufToB64(cred.rawId);
+}
+
+/**
+ * Verifies the registered built-in Fingerprint / Face ID using the stored Base64 rawId
+ * (`allowCredentials` with `transports: ['internal']`) so Android never shows "No passkeys available".
+ */
+export async function verifyWebAuthnBiometric(savedRawIdB64) {
+  if (!window.PublicKeyCredential || !navigator.credentials) {
+    throw new Error('المتصفح لا يدعم التحقق بالبصمة هنا (يتطلب HTTPS أو localhost)');
+  }
+  if (!savedRawIdB64) {
+    throw new Error('لم يتم تسجيل بصمة على هذا الجهاز بعد — فعّلها أولاً من صفحة ملفي');
+  }
+  const challenge = new Uint8Array(32);
+  crypto.getRandomValues(challenge);
+  const rpId = window.location.hostname || 'localhost';
   await navigator.credentials.get({
     publicKey: {
       challenge,
-      userVerification: 'preferred',
+      rpId,
+      allowCredentials: [
+        {
+          id: b64ToBuf(savedRawIdB64),
+          type: 'public-key',
+          transports: ['internal']
+        }
+      ],
+      userVerification: 'required',
       timeout: 60000
     }
   });

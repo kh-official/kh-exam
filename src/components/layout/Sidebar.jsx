@@ -9,7 +9,7 @@ import { useApp } from '../../context/AppContext';
 export default function Sidebar() {
   const {
     state, currentUser, isAdmin, isSuperAdmin, activeTerm,
-    view, setView, adminTab, setAdminTab, sidebarOpen, setSidebarOpen, logout
+    view, setView, adminTab, setAdminTab, sidebarOpen, setSidebarOpen, unreadChatCount, logout
   } = useApp();
 
   if (!currentUser) return null;
@@ -22,17 +22,27 @@ export default function Sidebar() {
     { id: 'profile', label: 'ملفي وأخطائي وسجلي', icon: UserCircle }
   ];
 
+  const perms = currentUser?.permissions || {};
+  const canExams = isSuperAdmin || Boolean(perms.manage_exams || perms.publish_exams);
+  const canSchedules = isSuperAdmin || Boolean(perms.manage_schedules);
+  const canAcademic = isSuperAdmin || Boolean(perms.manage_academic);
+  const canNotifs = isSuperAdmin || Boolean(perms.manage_notifications);
+
   const adminNav = [
-    { id: 'exams', label: 'الامتحانات والنشر', icon: FileText },
-    { id: 'lessons', label: 'الشرح والـ PDF', icon: BookOpen },
-    { id: 'schedules', label: 'الجداول وخطة اليوم', icon: CalendarDays },
-    { id: 'upload', label: 'رفع وإضافة امتحانات', icon: UploadCloud },
-    { id: 'academic', label: 'السنوات والمواد والفصول', icon: Layers },
-    { id: 'notifications', label: 'الإشعارات وبلاغات الأسئلة', icon: BellRing },
-    { id: 'users', label: 'المستخدمون والصلاحيات', icon: Users },
-    { id: 'settings', label: 'نصوص وهوية المنصة والإعدادات', icon: SlidersHorizontal },
-    ...(isSuperAdmin ? [{ id: 'security', label: 'أمان الأدمن والحماية', icon: ShieldCheck }] : []),
-    { id: 'analytics', label: 'التحليلات والتقارير', icon: BarChart3 }
+    ...(canExams ? [
+      { id: 'exams', label: 'الامتحانات والنشر', icon: FileText },
+      { id: 'lessons', label: 'الشرح والـ PDF', icon: BookOpen },
+      { id: 'upload', label: 'رفع وإضافة امتحانات', icon: UploadCloud }
+    ] : []),
+    ...(canSchedules ? [{ id: 'schedules', label: 'الجداول وخطة اليوم', icon: CalendarDays }] : []),
+    ...(canAcademic ? [{ id: 'academic', label: isSuperAdmin ? 'السنوات والمواد والفصول' : 'إدارة فصول موادي', icon: Layers }] : []),
+    ...(canNotifs ? [{ id: 'notifications', label: 'الإشعارات وبلاغات الأسئلة', icon: BellRing }] : []),
+    ...(isSuperAdmin ? [
+      { id: 'users', label: 'المستخدمون والصلاحيات', icon: Users },
+      { id: 'settings', label: 'نصوص وهوية المنصة والإعدادات', icon: SlidersHorizontal },
+      { id: 'security', label: 'أمان الأدمن والحماية', icon: ShieldCheck },
+      { id: 'analytics', label: 'التحليلات والتقارير', icon: BarChart3 }
+    ] : [])
   ];
 
   const waGroup = state.config?.whatsappGroupUrl;
@@ -71,12 +81,12 @@ export default function Sidebar() {
               const active = view === 'admin' && adminTab === item.id;
               return (
                 <button key={item.id} type="button" onClick={() => { setView('admin'); setAdminTab(item.id); setSidebarOpen(false); }} className={`w-full px-3 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2.5 transition ${active ? 'bg-kh-accent/20 text-kh-accent border border-kh-accent/40' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#172a32]'}`}>
-                  <Icon className="w-4 h-4 shrink-0" /><span className="truncate">{item.label}</span>
+                  <Icon className="w-4 h-4 shrink-0" /><span className="truncate">{item.label}</span>{item.id === 'chat' && unreadChatCount > 0 && <span className="mr-auto px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black font-latin">{unreadChatCount}</span>}
                 </button>
               );
             })}
             <div className="pt-3 mt-3 border-t border-slate-200 dark:border-[#213840] space-y-1.5">
-              <button type="button" onClick={() => { setView('chat'); setSidebarOpen(false); }} className={`w-full px-3 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2.5 ${view === 'chat' ? 'bg-kh-accent/20 text-kh-accent' : 'hover:bg-slate-100 dark:hover:bg-[#172a32]'}`}><MessageSquare className="w-4 h-4 text-kh-accent" /><span>الشات والجروبات</span></button>
+              <button type="button" onClick={() => { setView('chat'); setSidebarOpen(false); }} className={`w-full px-3 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2.5 ${view === 'chat' ? 'bg-kh-accent/20 text-kh-accent' : 'hover:bg-slate-100 dark:hover:bg-[#172a32]'}`}><MessageSquare className="w-4 h-4 text-kh-accent" /><span>الشات والجروبات</span>{unreadChatCount > 0 && <span className="mr-auto px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black font-latin">{unreadChatCount}</span>}</button>
               <button type="button" onClick={() => { setView('leaderboard'); setSidebarOpen(false); }} className={`w-full px-3 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2.5 ${view === 'leaderboard' ? 'bg-amber-500/20 text-kh-gold' : 'hover:bg-slate-100 dark:hover:bg-[#172a32]'}`}><Trophy className="w-4 h-4 text-kh-gold" /><span>لوحة الشرف (Top 10)</span></button>
               {!isSuperAdmin && (
                 <button type="button" onClick={() => { setView('profile'); setSidebarOpen(false); }} className={`w-full px-3 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2.5 ${view === 'profile' ? 'bg-sky-500/20 text-sky-300' : 'hover:bg-slate-100 dark:hover:bg-[#172a32]'}`}><ShieldCheck className="w-4 h-4 text-sky-400" /><span>أماني والبصمة وكلمة المرور</span></button>
@@ -91,7 +101,7 @@ export default function Sidebar() {
               const active = view === item.id;
               return (
                 <button key={item.id} type="button" onClick={() => { setView(item.id); setSidebarOpen(false); }} className={`w-full px-3 py-2.5 rounded-xl text-xs font-extrabold flex items-center gap-2.5 transition ${active ? 'bg-kh-accent/20 text-kh-accent border border-kh-accent/40' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#172a32]'}`}>
-                  <Icon className="w-4 h-4 shrink-0" /><span className="truncate">{item.label}</span>
+                  <Icon className="w-4 h-4 shrink-0" /><span className="truncate">{item.label}</span>{item.id === 'chat' && unreadChatCount > 0 && <span className="mr-auto px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black font-latin">{unreadChatCount}</span>}
                 </button>
               );
             })}

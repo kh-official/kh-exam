@@ -58,9 +58,9 @@ export default function ProfilePage() {
     if (!checkPasswordStrength(newPw)) return showToast('كلمة المرور الجديدة 6 أحرف على الأقل (حروف إنجليزية وأرقام)', 'error');
     if (newPw !== newPw2) return showToast('كلمتا المرور غير متطابقتين', 'error');
     const hash = await sha256(newPw);
-    updateState((prev) => ({ ...prev, users: { ...prev.users, [currentUserKey]: { ...prev.users[currentUserKey], passwordHash: hash } } }));
+    await updateState((prev) => ({ ...prev, users: { ...prev.users, [currentUserKey]: { ...prev.users[currentUserKey], passwordHash: hash, passwordUpdatedAt: Date.now() } } }), { immediate: true });
     setOldPw(''); setResetCodeIn(''); setNewPw(''); setNewPw2(''); setUseCodeInstead(false);
-    showToast('تم تغيير كلمة المرور بنجاح ✓', 'success');
+    showToast('تم تغيير كلمة المرور ومزامنتها سحابياً فوراً ✓', 'success');
   };
 
   const handleRegenRecovery = async () => {

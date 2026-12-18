@@ -1,5 +1,6 @@
+import { broadcastLiveSignal } from '../../services/dataService';
 import React, { useState } from 'react';
-import { UserPlus, Ban, CheckCircle2, Eye, Shield, KeyRound, Trash2, ArrowUpCircle, ArrowDownCircle } from 'lucide-react';
+import { UserPlus, Ban, CheckCircle2, Eye, Shield, KeyRound, Trash2, ArrowUpCircle, ArrowDownCircle, Construction, UserCheck, UserX } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import Modal from '../../components/common/Modal';
 import { sha256, gen6DigitCode, validateFullName, validateUsername, validateSubAdminUsername, checkPasswordStrength } from '../../utils/crypto';
@@ -10,9 +11,8 @@ const PERM_LABELS = [
   { key: 'manage_exams', label: 'إدارة وإنشاء الامتحانات والشروحات' },
   { key: 'publish_exams', label: 'نشر وإخفاء الامتحانات والشروحات مباشرة' },
   { key: 'manage_schedules', label: 'إدارة الجداول الجامعية وخطة اليوم' },
-  { key: 'manage_academic', label: 'إدارة المواد والفصول' },
+  { key: 'manage_academic', label: 'إدارة فصول المواد المسموح بها فقط' },
   { key: 'manage_notifications', label: 'إرسال الإشعارات العامة والخاصة' },
-  { key: 'delete_content', label: 'حذف المحتوى' }
 ];
 
 export default function AdminUsersTab() {
@@ -40,6 +40,31 @@ export default function AdminUsersTab() {
   const [promoteNewUsername, setPromoteNewUsername] = useState('');
   const [promotePerms, setPromotePerms] = useState({ manage_exams: true });
   const [promoteSubs, setPromoteSubs] = useState([]);
+
+  const regOpen = state.config?.registrationOpen !== false;
+  const maintenanceMode = Boolean(state.config?.maintenanceMode);
+
+  const toggleRegistration = () => {
+    const nextVal = !regOpen;
+    updateState((prev) => ({
+      ...prev,
+      config: { ...prev.config, registrationOpen: nextVal },
+      auditLogs: [{ id: Date.now(), actor: 'KH', action: nextVal ? 'فتح تسجيل الطلاب الجدد' : 'إغلاق تسجيل الطلاب الجدد', createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
+    }), { immediate: true });
+    broadcastLiveSignal('config_patch', { registrationOpen: nextVal });
+    showToast(nextVal ? 'تم فتح تسجيل الطلاب الجدد ومزامنته فوراً ✓' : 'تم إغلاق تسجيل الحسابات الجديدة ومزامنته فوراً ✕', 'info');
+  };
+
+  const toggleMaintenance = () => {
+    const nextVal = !maintenanceMode;
+    updateState((prev) => ({
+      ...prev,
+      config: { ...prev.config, maintenanceMode: nextVal },
+      auditLogs: [{ id: Date.now(), actor: 'KH', action: nextVal ? 'تشغيل وضع الصيانة' : 'إيقاف وضع الصيانة', createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
+    }), { immediate: true });
+    broadcastLiveSignal('config_patch', { maintenanceMode: nextVal });
+    showToast(nextVal ? '🚧 تم تفعيل وضع الصيانة فوراً (الطلاب يرون شاشة الصيانة الآن)' : '✅ تم إيقاف وضع الصيانة وعادت المنصة للعمل فوراً', 'info');
+  };
 
   const users = Object.values(state.users || {}).filter((u) => {
     if (u.role === 'super_admin') return false;
@@ -91,69 +116,46 @@ export default function AdminUsersTab() {
   const confirmPromoteToSubAdmin = (e) => {
     e.preventDefault();
     if (!promoteModal) return;
-    const trimmed = promoteNewUsername.trim();
-    const newKey = trimmed.toLowerCase();
-    if (!validateSubAdminUsername(trimmed)) {
-      return showToast('اسم المستخدم للأدمن الفرعي يجب أن يكون 3 أحرف إنجليزية بالضبط (مثلاً: AHM)', 'error');
-    }
-    if (newKey === 'kh' || (state.users[newKey] && newKey !== promoteModal.userKey)) {
-      return showToast('اسم المستخدم هذا مستخدم بالفعل — اختر 3 أحرف أخرى', 'error');
-    }
-
-    const oldKey = promoteModal.userKey;
+    const sameKey = promoteModal.userKey;
     const promoted = {
       ...promoteModal,
-      userKey: newKey,
-      username: trimmed,
-      prevStudentUsername: promoteModal.prevStudentUsername || promoteModal.username,
       role: 'sub_admin',
       permissions: { ...promotePerms },
       allowedSubjects: [...promoteSubs]
     };
-
-    updateState((prev) => {
-      const nextUsers = { ...prev.users };
-      if (oldKey !== newKey) delete nextUsers[oldKey];
-      nextUsers[newKey] = promoted;
-      // Migrate user's attempts key so history is preserved
-      const nextAttempts = (prev.attempts || []).map((a) => (a.userKey === oldKey ? { ...a, userKey: newKey } : a));
-      return { ...prev, users: nextUsers, attempts: nextAttempts };
-    });
+    updateState((prev) => ({
+      ...prev,
+      users: { ...prev.users, [sameKey]: promoted }
+    }), { immediate: true });
     setPromoteModal(null);
-    showToast(`تمت ترقية ${promoted.fullName} إلى أدمن فرعي باسم مستخدم @${trimmed} ✓`, 'success');
+    broadcastLiveSignal('role_change', { userKey: sameKey, role: 'sub_admin', permissions: promoted.permissions, allowedSubjects: promoted.allowedSubjects });
+    showToast(`تمت ترقية ${promoted.fullName} إلى أدمن فرعي بنفس اسم المستخدم (@${promoted.username}) ✓`, 'success');
   };
 
   const demoteToStudent = (u) => {
-    const oldKey = u.userKey;
-    const restoreName = u.prevStudentUsername && validateUsername(u.prevStudentUsername) ? u.prevStudentUsername : `${u.username}_std`;
-    const restoreKey = restoreName.toLowerCase();
-    const finalUsername = state.users[restoreKey] && restoreKey !== oldKey ? `${restoreName}${Math.floor(10 + Math.random() * 89)}` : restoreName;
-    const finalKey = finalUsername.toLowerCase();
-
+    const sameKey = u.userKey;
     const demoted = {
       ...u,
-      userKey: finalKey,
-      username: finalUsername,
       role: 'student',
       permissions: {},
       allowedSubjects: []
     };
-    updateState((prev) => {
-      const nextUsers = { ...prev.users };
-      if (oldKey !== finalKey) delete nextUsers[oldKey];
-      nextUsers[finalKey] = demoted;
-      const nextAttempts = (prev.attempts || []).map((a) => (a.userKey === oldKey ? { ...a, userKey: finalKey } : a));
-      return { ...prev, users: nextUsers, attempts: nextAttempts };
-    });
-    showToast(`تم إرجاع ${u.fullName} إلى حساب طالب (@${finalUsername}) ✓`, 'info');
+    updateState((prev) => ({
+      ...prev,
+      users: { ...prev.users, [sameKey]: demoted }
+    }), { immediate: true });
+    broadcastLiveSignal('role_change', { userKey: sameKey, role: 'student', permissions: {}, allowedSubjects: [] });
+    showToast(`تم إرجاع ${u.fullName} إلى حساب طالب بنفس اسم المستخدم (@${u.username}) ✓`, 'info');
   };
 
   const toggleSuspend = (u) => {
+    const nextSuspended = !u.suspended;
     updateState((prev) => ({
       ...prev,
-      users: { ...prev.users, [u.userKey]: { ...u, suspended: !u.suspended } }
-    }));
-    showToast(u.suspended ? 'تم فك تجميد الحساب ✓' : 'تم تجميد الحساب', 'info');
+      users: { ...prev.users, [u.userKey]: { ...u, suspended: nextSuspended } }
+    }), { immediate: true });
+    broadcastLiveSignal('user_suspend', { userKey: u.userKey, suspended: nextSuspended });
+    showToast(nextSuspended ? 'تم تجميد الحساب فوراً ⛔' : 'تم فك تجميد الحساب فوراً ✓', 'info');
   };
 
   const deleteUser = (u) => {
@@ -161,8 +163,9 @@ export default function AdminUsersTab() {
       const next = { ...prev.users };
       delete next[u.userKey];
       return { ...prev, users: next };
-    });
-    showToast('تم حذف الحساب نهائياً', 'info');
+    }, { immediate: true });
+    broadcastLiveSignal('user_del', { userKey: u.userKey });
+    showToast('تم حذف الحساب نهائياً ومزامنته لحظياً', 'info');
   };
 
   const generateAdminRecoveryCode = async (u) => {
@@ -193,16 +196,61 @@ export default function AdminUsersTab() {
 
   const savePerms = () => {
     if (!permsUser) return;
+    const saved = { ...permsUser };
     updateState((prev) => ({
       ...prev,
-      users: { ...prev.users, [permsUser.userKey]: permsUser }
-    }));
+      users: { ...prev.users, [saved.userKey]: saved }
+    }), { immediate: true });
+    broadcastLiveSignal('role_change', {
+      userKey: saved.userKey,
+      role: saved.role || 'sub_admin',
+      permissions: saved.permissions || {},
+      allowedSubjects: saved.allowedSubjects || []
+    });
     setPermsUser(null);
-    showToast('تم حفظ صلاحيات ونطاق الأدمن الفرعي ✓', 'success');
+    showToast('تم حفظ صلاحيات ونطاق الأدمن الفرعي ومزامنتها فوراً ✓', 'success');
   };
 
   return (
     <div className="space-y-5">
+      {/* Master Access Controls: Registration Open/Close & Site Maintenance Mode (Exclusive to KH) */}
+      {isSuperAdmin && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="glass-card rounded-3xl p-5 flex items-center justify-between gap-3 border border-slate-200 dark:border-[#243d46]">
+            <div>
+              <div className="font-black text-sm">قفل / فتح تسجيل الطلاب الجدد</div>
+              <div className="text-[11px] font-bold text-slate-400 mt-0.5">التحكم الفوري في إتاحة أو إغلاق إنشاء حسابات جديدة</div>
+            </div>
+            <button
+              type="button"
+              onClick={toggleRegistration}
+              className={`px-4 py-2.5 rounded-2xl text-xs font-black inline-flex items-center gap-1.5 transition shrink-0 ${
+                regOpen ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
+              }`}
+            >
+              {regOpen ? <><UserCheck className="w-4 h-4" /><span>التسجيل مفتوح ✓</span></> : <><UserX className="w-4 h-4" /><span>التسجيل مغلق ✕</span></>}
+            </button>
+          </div>
+
+          <div className="glass-card rounded-3xl p-5 flex items-center justify-between gap-3 border border-amber-500/35">
+            <div>
+              <div className="font-black text-sm flex items-center gap-1.5">
+                <Construction className="w-4 h-4 text-kh-gold" /><span>وضع صيانة الموقع (حصري لـ KH)</span>
+              </div>
+              <div className="text-[11px] font-bold text-slate-400 mt-0.5">يقفل المنصة مؤقتاً عن الطلاب أثناء التحديثات</div>
+            </div>
+            <button
+              type="button"
+              onClick={toggleMaintenance}
+              className={`px-4 py-2.5 rounded-2xl text-xs font-black shrink-0 transition ${
+                maintenanceMode ? 'bg-amber-500 text-[#0c171b]' : 'bg-slate-200 dark:bg-[#192d35] text-slate-200'
+              }`}
+            >
+              {maintenanceMode ? '🚧 الصيانة مفعّلة (إيقاف)' : 'تشغيل وضع الصيانة'}
+            </button>
+          </div>
+        </div>
+      )}
       {isSuperAdmin && (
         <form onSubmit={handleCreateAccount} className="glass-card rounded-2xl p-4 space-y-3 border border-kh-accent/30">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -395,20 +443,8 @@ export default function AdminUsersTab() {
       <Modal open={Boolean(promoteModal)} onClose={() => setPromoteModal(null)} title={`⬆️ ترقية إلى أدمن فرعي — ${promoteModal?.fullName || ''}`}>
         {promoteModal && (
           <form onSubmit={confirmPromoteToSubAdmin} className="space-y-4 text-xs">
-            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 font-bold text-kh-gold">
-              سيتم تغيير اسم المستخدم الخاص بـ <strong>{promoteModal.fullName}</strong> من <span className="font-latin">@{promoteModal.username}</span> إلى اسم مستخدم ثلاثي (3 أحرف إنجليزية) مخصص للأدمن الفرعي.
-            </div>
             <div>
-              <label className="block font-black mb-1 text-kh-accent">اسم المستخدم الجديد للأدمن الفرعي (3 أحرف إنجليزية بالضبط)</label>
-              <input
-                value={promoteNewUsername}
-                onChange={(e) => setPromoteNewUsername(e.target.value)}
-                required
-                dir="ltr"
-                maxLength={3}
-                placeholder="مثلاً: AHM"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-kh-accent/40 text-sm font-latin font-black uppercase"
-              />
+              <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/35 text-xs font-bold text-emerald-400">سيتم الترقية بنفس اسم المستخدم الحالي: <strong className="font-latin">@{promoteModal?.username}</strong> (بدون الحاجة لتسجيل خروج)</div>
             </div>
             <div className="space-y-1.5">
               <div className="font-black text-kh-gold">الصلاحيات الممنوحة:</div>

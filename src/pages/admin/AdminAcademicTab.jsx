@@ -1,3 +1,4 @@
+import { broadcastLiveSignal } from '../../services/dataService';
 import React, { useState } from 'react';
 import { Plus, Trash2, Sparkles } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
@@ -6,7 +7,8 @@ import { TRACK_OPTIONS } from '../../services/seedData';
 import { uid } from '../../utils/crypto';
 
 export default function AdminAcademicTab() {
-  const { state, updateState, activeTerm, addNotification, showToast } = useApp();
+  const { state, updateState, currentUser, isSuperAdmin, activeTerm, addNotification, showToast } = useApp();
+  const allowedSubIds = !isSuperAdmin && (currentUser?.allowedSubjects || []).length > 0 ? new Set(currentUser.allowedSubjects) : null;
   const [manageTermId, setManageTermId] = useState(activeTerm?.id || state.config.terms[0]?.id);
   const [newSubName, setNewSubName] = useState('');
   const [newSubTrack, setNewSubTrack] = useState('general');
@@ -15,7 +17,7 @@ export default function AdminAcademicTab() {
 
   const terms = state.config.terms || [];
   const managedTerm = terms.find((t) => t.id === manageTermId);
-  const subs = (state.subjects || []).filter((s) => s.termId === manageTermId);
+  const subs = (state.subjects || []).filter((s) => s.termId === (isSuperAdmin ? manageTermId : activeTerm?.id) && (!allowedSubIds || allowedSubIds.has(s.id)));
 
   const activateTerm = (tid) => {
     updateState((prev) => ({
@@ -28,9 +30,10 @@ export default function AdminAcademicTab() {
           status: t.id === tid ? 'active' : (t.status === 'active' ? 'completed' : t.status)
         }))
       }
-    }));
+    }), { immediate: true });
+    broadcastLiveSignal('term_change', { activeTermId: tid });
     setManageTermId(tid);
-    showToast('تم تفعيل الترم الجديد — بيانات الترمات السابقة محفوظة بأمان في الأرشيف ✓', 'success');
+    showToast('تم تفعيل الترم الجديد ومزامنته لحظياً — بيانات الترمات السابقة محفوظة بأمان ✓', 'success');
   };
 
   const addSubject = (e) => {
@@ -48,7 +51,8 @@ export default function AdminAcademicTab() {
         { id: 'ch3', name: 'الفصل الثالث', canceled: false }
       ]
     };
-    updateState((prev) => ({ ...prev, subjects: [...prev.subjects, sub] }));
+    updateState((prev) => ({ ...prev, subjects: [...prev.subjects, sub] }), { immediate: true });
+    broadcastLiveSignal('academic_patch', { type: 'add_sub', sub });
     setNewSubName('');
     showToast('تمت إضافة المادة بنجاح ✓', 'success');
   };
@@ -56,13 +60,15 @@ export default function AdminAcademicTab() {
   const saveNewChapter = (e) => {
     e.preventDefault();
     if (!addChapSub || !newChapName.trim()) return;
+    const newCh = { id: uid('ch'), name: newChapName.trim(), canceled: false };
     updateState((prev) => ({
       ...prev,
       subjects: prev.subjects.map((s) => s.id === addChapSub.id ? {
         ...s,
-        chapters: [...(s.chapters || []), { id: uid('ch'), name: newChapName.trim(), canceled: false }]
+        chapters: [...(s.chapters || []), newCh]
       } : s)
-    }));
+    }), { immediate: true });
+    broadcastLiveSignal('academic_patch', { type: 'add_ch', subId: addChapSub.id, ch: newCh });
     setAddChapSub(null); setNewChapName('');
     showToast('تمت إضافة الفصل بنجاح ✓', 'success');
   };
@@ -103,6 +109,7 @@ export default function AdminAcademicTab() {
         chapters: s.chapters.map((c, i) => (i === chIdx ? { ...c, canceled: nextCanceled } : c))
       } : s)
     }));
+    broadcastLiveSignal('chapter_cancel', { subId: sub.id, chIdx, canceled: nextCanceled });
     if (sub.termId === activeTerm?.id) {
       addNotification({
         title: nextCanceled ? `🚫 إلغاء فصل — ${sub.name}` : `✅ إعادة تفعيل فصل — ${sub.name}`,
@@ -115,7 +122,8 @@ export default function AdminAcademicTab() {
     updateState((prev) => ({
       ...prev,
       subjects: prev.subjects.map((s) => s.id === subId ? { ...s, chapters: s.chapters.filter((_, i) => i !== chIdx) } : s)
-    }));
+    }), { immediate: true });
+    broadcastLiveSignal('content_crud', { action: 'del_ch', subId, chIdx });
   };
 
   return (
@@ -189,7 +197,7 @@ export default function AdminAcademicTab() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button type="button" onClick={() => { setAddChapSub(sub); setNewChapName(''); }} className="px-3 py-1 rounded-xl bg-kh-accent/15 text-kh-accent text-xs font-black">+ فصل</button>
                     <button type="button" onClick={() => dedupChapters(sub.id)} className="px-2.5 py-1 rounded-xl bg-amber-500/15 text-kh-gold text-xs font-black inline-flex items-center gap-1"><Sparkles className="w-3 h-3" /><span>حذف المكرر</span></button>
-                    <button type="button" onClick={() => updateState((p) => ({ ...p, subjects: p.subjects.filter((s) => s.id !== sub.id) }))} className="p-1.5 rounded-xl bg-rose-500/15 text-rose-400"><Trash2 className="w-3.5 h-3.5" /></button>
+                    <button type="button" onClick={() => { updateState((p) => ({ ...p, subjects: p.subjects.filter((s) => s.id !== sub.id) }), { immediate: true }); broadcastLiveSignal('content_crud', { action: 'del_sub', id: sub.id }); }} className="p-1.5 rounded-xl bg-rose-500/15 text-rose-400"><Trash2 className="w-3.5 h-3.5" /></button>
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -197,7 +205,7 @@ export default function AdminAcademicTab() {
                     <span key={ch.id} className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl border text-xs font-bold ${ch.canceled ? 'border-rose-500/50 bg-rose-500/10 text-rose-400' : 'border-slate-200 dark:border-[#243d46] bg-white dark:bg-[#132329]'}`}>
                       <span className={ch.canceled ? 'line-through' : ''}>{ch.name}</span>
                       <button type="button" onClick={() => toggleCancelChapter(sub, idx)} className="text-[10px] font-black px-1.5 py-0.5 rounded bg-slate-200 dark:bg-[#192d35]">{ch.canceled ? 'تفعيل' : 'ملغي'}</button>
-                      <button type="button" onClick={() => deleteChapter(sub.id, idx)} className="text-rose-400 font-black">×</button>
+                      <button type="button" style={{ display: isSuperAdmin ? undefined : 'none' }} onClick={() => deleteChapter(sub.id, idx)} className="text-rose-400 font-black">×</button>
                     </span>
                   ))}
                 </div>

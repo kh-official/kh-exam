@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ShieldCheck, KeyRound, Fingerprint, Smartphone, Lock, CheckCircle2, AlertCircle } from 'lucide-react';
+import { ShieldCheck, KeyRound, Fingerprint, Smartphone, Lock, CheckCircle2, AlertCircle, RotateCcw } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import Modal from '../../components/common/Modal';
 import { sha256, checkPasswordStrength, registerWebAuthnBiometric } from '../../utils/crypto';
@@ -24,13 +24,11 @@ export default function AdminSecurityTab() {
     loginLogs: []
   };
 
-  // PIN Modal
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [pinVal, setPinVal] = useState('');
-
-  // KH Password Update
   const [newKhPw, setNewKhPw] = useState('');
   const [newKhPw2, setNewKhPw2] = useState('');
+  const [busyKey, setBusyKey] = useState('');
 
   if (!isSuperAdmin) {
     return (
@@ -40,66 +38,77 @@ export default function AdminSecurityTab() {
     );
   }
 
-  const updateSec = (patch, logAction = '') => {
-    updateState((prev) => ({
+  const updateSec = async (patch, logAction = '') => {
+    await updateState((prev) => ({
       ...prev,
       config: {
         ...prev.config,
-        adminSecurity: { ...(prev.config?.adminSecurity || {}), ...patch }
+        adminSecurity: { ...(prev.config?.adminSecurity || {}), ...patch, secUpdatedAt: Date.now() }
       },
       auditLogs: logAction
         ? [{ id: Date.now(), actor: 'KH', action: logAction, createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
         : prev.auditLogs
-    }));
+    }), { immediate: true });
   };
 
   const handleSavePin = async (e) => {
     e.preventDefault();
     const cleaned = pinVal.trim();
     if (!/^\d{6}$/.test(cleaned)) return showToast('الرمز السداسي يجب أن يكون 6 أرقام بالضبط', 'error');
-    const hash = await sha256(cleaned);
-    updateSec({ requirePin: true, pinHash: hash }, 'تفعيل/تحديث الرمز السداسي (PIN) لدخول الأدمن');
-    setPinVal('');
-    setPinModalOpen(false);
-    showToast('تم حفظ وتفعيل الرمز السداسي (PIN) بنجاح ✓', 'success');
+    setBusyKey('pin');
+    try {
+      const hash = await sha256(cleaned);
+      await updateSec({ requirePin: true, pinHash: hash }, 'تفعيل/تحديث الرمز السداسي (PIN) لدخول الأدمن');
+      setPinVal('');
+      setPinModalOpen(false);
+      showToast('تم حفظ وتفعيل الرمز السداسي (PIN) ومزامنته سحابياً ✓', 'success');
+    } finally { setBusyKey(''); }
   };
 
   const handleEnableBio = async () => {
+    setBusyKey('bio');
     try {
       const credId = await registerWebAuthnBiometric('KH');
       localStorage.setItem('kh_admin_bio_id', credId);
-      updateSec({ biometricEnabled: true }, 'تفعيل البصمة / Face ID لحساب الأدمن');
-      showToast('تم تسجيل وتفعيل البصمة بنجاح ✓', 'success');
+      await updateSec({ biometricEnabled: true }, 'تفعيل البصمة / Face ID لحساب الأدمن');
+      showToast('تم تسجيل وتفعيل البصمة ومزامنتها سحابياً ✓', 'success');
     } catch (err) {
       showToast(err.message || 'تعذر تفعيل البصمة على هذا الجهاز', 'warning');
-    }
+    } finally { setBusyKey(''); }
   };
 
-  const handleTrustThisDevice = () => {
-    const label = getDeviceLabel();
-    localStorage.setItem('kh_trusted_device', '1');
-    updateSec({ requireRemoteApproval: true, trustedDeviceLabel: label }, `اعتماد جهاز موثوق: ${label}`);
-    showToast('تم اعتماد هذا الجهاز كجهاز موثوق بنجاح ✓', 'success');
+  const handleTrustThisDevice = async () => {
+    setBusyKey('trust');
+    try {
+      const label = getDeviceLabel();
+      localStorage.setItem('kh_trusted_device', '1');
+      await updateSec({ requireRemoteApproval: true, trustedDeviceLabel: label }, `اعتماد جهاز موثوق: ${label}`);
+      showToast('تم اعتماد هذا الجهاز كجهاز موثوق ومزامنته سحابياً ✓', 'success');
+    } finally { setBusyKey(''); }
   };
 
   const handleUpdateKhPassword = async (e) => {
     e.preventDefault();
     if (!checkPasswordStrength(newKhPw)) return showToast('كلمة المرور القوية يجب أن تكون 6 أحرف على الأقل (حروف إنجليزية وأرقام)', 'error');
     if (newKhPw !== newKhPw2) return showToast('كلمتا المرور غير متطابقتين', 'error');
-    const hash = await sha256(newKhPw);
-    updateState((prev) => ({
-      ...prev,
-      users: {
-        ...prev.users,
-        kh: { ...prev.users.kh, passwordHash: hash }
-      },
-      auditLogs: [{ id: Date.now(), actor: 'KH', action: 'تحديث كلمة مرور الأدمن الرئيسية', createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
-    }));
-    setNewKhPw('');
-    setNewKhPw2('');
-    showToast('تم تحديث كلمة مرور الأدمن الرئيسية (KH) بنجاح ✓', 'success');
+    setBusyKey('pw');
+    try {
+      const hash = await sha256(newKhPw);
+      await updateState((prev) => ({
+        ...prev,
+        users: {
+          ...prev.users,
+          kh: { ...prev.users.kh, passwordHash: hash, passwordUpdatedAt: Date.now() }
+        },
+        auditLogs: [{ id: Date.now(), actor: 'KH', action: 'تحديث كلمة مرور الأدمن الرئيسية', createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
+      }), { immediate: true });
+      setNewKhPw('');
+      setNewKhPw2('');
+      showToast('تم تحديث كلمة مرور الأدمن الرئيسية (KH) وتأكيد حفظها سحابياً ✓', 'success');
+    } finally { setBusyKey(''); }
   };
 
+  const hasSavedBioOnDevice = typeof localStorage !== 'undefined' && Boolean(localStorage.getItem('kh_admin_bio_id'));
   const logs = sec.loginLogs || [];
 
   return (
@@ -110,16 +119,43 @@ export default function AdminSecurityTab() {
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-black text-sm flex items-center gap-2"><KeyRound className="w-4 h-4 text-kh-accent" /><span>الخطوة 2: الرمز السداسي السري (PIN)</span></h3>
             <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-black ${sec.requirePin && sec.pinHash ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-200 dark:bg-[#192d35] text-slate-400'}`}>
-              {sec.requirePin && sec.pinHash ? 'مفعّل ✓' : 'غير مفعّل'}
+              {sec.requirePin && sec.pinHash ? 'مفعّل ✓' : (sec.pinHash ? 'موقوف مؤقتاً' : 'غير مفعّل')}
             </span>
           </div>
           <p className="text-xs font-bold text-slate-400">يُطلب تلقائياً بعد كلمة المرور في كل دخول لحساب الأدمن الرئيسي (KH).</p>
           <div className="flex flex-wrap gap-2">
+            {!sec.requirePin && sec.pinHash && (
+              <button
+                type="button"
+                disabled={busyKey === 'pin'}
+                onClick={async () => {
+                  setBusyKey('pin');
+                  try {
+                    await updateSec({ requirePin: true }, 'إعادة تفعيل الرمز السداسي المحفوظ');
+                    showToast('تمت إعادة تفعيل الرمز السداسي المحفوظ ✓', 'success');
+                  } finally { setBusyKey(''); }
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-500 text-white text-xs font-black inline-flex items-center gap-1"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /><span>إعادة تفعيل الرمز المحفوظ ✓</span>
+              </button>
+            )}
             <button type="button" onClick={() => setPinModalOpen(true)} className="px-4 py-2 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">
               {sec.pinHash ? 'تغيير الرمز السداسي' : 'تعيين وتفعيل الرمز السداسي'}
             </button>
             {sec.requirePin && (
-              <button type="button" onClick={() => { updateSec({ requirePin: false }, 'إيقاف مؤقت للرمز السداسي'); showToast('تم الإيقاف المؤقت للرمز السداسي', 'info'); }} className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black">
+              <button
+                type="button"
+                disabled={busyKey === 'pin'}
+                onClick={async () => {
+                  setBusyKey('pin');
+                  try {
+                    await updateSec({ requirePin: false }, 'إيقاف مؤقت للرمز السداسي');
+                    showToast('تم الإيقاف المؤقت للرمز السداسي (الرمز لا يزال محفوظاً لإعادة التفعيل)', 'info');
+                  } finally { setBusyKey(''); }
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black"
+              >
                 إيقاف مؤقت
               </button>
             )}
@@ -131,14 +167,45 @@ export default function AdminSecurityTab() {
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-black text-sm flex items-center gap-2"><Fingerprint className="w-4 h-4 text-sky-400" /><span>الخطوة 3 (أ): بصمة الإصبع / Face ID</span></h3>
             <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-black ${sec.biometricEnabled ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-200 dark:bg-[#192d35] text-slate-400'}`}>
-              {sec.biometricEnabled ? 'مفعّل ✓' : 'غير مفعّل'}
+              {sec.biometricEnabled ? 'مفعّل ✓' : (hasSavedBioOnDevice ? 'موقوف مؤقتاً' : 'غير مفعّل')}
             </span>
           </div>
-          <p className="text-xs font-bold text-slate-400">تحقق نهائي بالبصمة على جهازك (يتطلب رابط HTTPS أو localhost).</p>
+          <p className="text-xs font-bold text-slate-400">تحقق نهائي بالبصمة الداخلية على جهازك (يتطلب رابط HTTPS أو localhost).</p>
           <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={handleEnableBio} className="px-4 py-2 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">تسجيل وتفعيل البصمة</button>
+            {!sec.biometricEnabled && hasSavedBioOnDevice && (
+              <button
+                type="button"
+                disabled={busyKey === 'bio'}
+                onClick={async () => {
+                  setBusyKey('bio');
+                  try {
+                    await updateSec({ biometricEnabled: true }, 'إعادة تفعيل البصمة المحفوظة للأدمن');
+                    showToast('تمت إعادة تفعيل البصمة المحفوظة ✓', 'success');
+                  } finally { setBusyKey(''); }
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-500 text-white text-xs font-black inline-flex items-center gap-1"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /><span>إعادة تفعيل البصمة المحفوظة ✓</span>
+              </button>
+            )}
+            <button type="button" disabled={busyKey === 'bio'} onClick={handleEnableBio} className="px-4 py-2 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">
+              {busyKey === 'bio' ? 'جاري التفعيل...' : 'تسجيل وتفعيل البصمة'}
+            </button>
             {sec.biometricEnabled && (
-              <button type="button" onClick={() => { updateSec({ biometricEnabled: false }, 'إيقاف البصمة للأدمن'); showToast('تم إيقاف البصمة', 'info'); }} className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black">إيقاف</button>
+              <button
+                type="button"
+                disabled={busyKey === 'bio'}
+                onClick={async () => {
+                  setBusyKey('bio');
+                  try {
+                    await updateSec({ biometricEnabled: false }, 'إيقاف مؤقت للبصمة للأدمن');
+                    showToast('تم الإيقاف المؤقت للبصمة', 'info');
+                  } finally { setBusyKey(''); }
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black"
+              >
+                إيقاف مؤقت
+              </button>
             )}
           </div>
         </div>
@@ -148,16 +215,47 @@ export default function AdminSecurityTab() {
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-black text-sm flex items-center gap-2"><Smartphone className="w-4 h-4 text-kh-gold" /><span>الخطوة 3 (ب): الموافقة الفورية من هاتفك الموثوق</span></h3>
             <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-black ${sec.requireRemoteApproval ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-200 dark:bg-[#192d35] text-slate-400'}`}>
-              {sec.requireRemoteApproval ? 'مفعّل ✓' : 'غير مفعّل'}
+              {sec.requireRemoteApproval ? 'مفعّل ✓' : (sec.trustedDeviceLabel ? 'موقوف مؤقتاً' : 'غير مفعّل')}
             </span>
           </div>
           <p className="text-xs font-bold text-slate-400">
             الجهاز الموثوق حالياً: <strong className="text-kh-accent">{sec.trustedDeviceLabel || 'لم يتم اعتماد جهاز بعد'}</strong>
           </p>
           <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={handleTrustThisDevice} className="px-4 py-2 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">اعتماد هذا الجهاز كجهاز موثوق</button>
+            {!sec.requireRemoteApproval && sec.trustedDeviceLabel && (
+              <button
+                type="button"
+                disabled={busyKey === 'trust'}
+                onClick={async () => {
+                  setBusyKey('trust');
+                  try {
+                    await updateSec({ requireRemoteApproval: true }, 'إعادة تفعيل موافقة الجهاز الموثوق');
+                    showToast('تمت إعادة تفعيل الجهاز الموثوق ✓', 'success');
+                  } finally { setBusyKey(''); }
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-500 text-white text-xs font-black inline-flex items-center gap-1"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /><span>إعادة التفعيل ✓</span>
+              </button>
+            )}
+            <button type="button" disabled={busyKey === 'trust'} onClick={handleTrustThisDevice} className="px-4 py-2 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">
+              {busyKey === 'trust' ? 'جاري الحفظ...' : 'اعتماد هذا الجهاز كجهاز موثوق'}
+            </button>
             {sec.requireRemoteApproval && (
-              <button type="button" onClick={() => { updateSec({ requireRemoteApproval: false }, 'إيقاف مؤقت للجهاز الموثوق'); showToast('تم الإيقاف المؤقت', 'info'); }} className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black">إيقاف مؤقت</button>
+              <button
+                type="button"
+                disabled={busyKey === 'trust'}
+                onClick={async () => {
+                  setBusyKey('trust');
+                  try {
+                    await updateSec({ requireRemoteApproval: false }, 'إيقاف مؤقت للجهاز الموثوق');
+                    showToast('تم الإيقاف المؤقت للجهاز الموثوق', 'info');
+                  } finally { setBusyKey(''); }
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black"
+              >
+                إيقاف مؤقت
+              </button>
             )}
           </div>
         </div>
@@ -174,7 +272,9 @@ export default function AdminSecurityTab() {
               </div>
             )}
           </div>
-          <button type="submit" className="px-5 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">تحديث كلمة المرور ✓</button>
+          <button type="submit" disabled={busyKey === 'pw'} className="px-5 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black disabled:opacity-60">
+            {busyKey === 'pw' ? 'جاري الحفظ والتأكيد السحابي...' : 'تحديث كلمة المرور ✓'}
+          </button>
         </form>
       </div>
 
@@ -208,7 +308,9 @@ export default function AdminSecurityTab() {
         <form onSubmit={handleSavePin} className="space-y-3 text-xs">
           <p className="font-bold text-slate-400">أدخل 6 أرقام إنجليزية تُطلب تلقائياً عند كل تسجيل دخول لحساب الأدمن KH:</p>
           <input value={pinVal} onChange={(e) => setPinVal(e.target.value.replace(/\D/g, '').slice(0, 6))} required dir="ltr" maxLength={6} placeholder="123456" className="w-full px-4 py-3 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-kh-accent/40 text-center text-xl font-black font-latin tracking-widest" />
-          <button type="submit" className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] font-black">حفظ وتفعيل الرمز السداسي ✓</button>
+          <button type="submit" disabled={busyKey === 'pin'} className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] font-black disabled:opacity-60">
+            {busyKey === 'pin' ? 'جاري الحفظ...' : 'حفظ وتفعيل الرمز السداسي ✓'}
+          </button>
         </form>
       </Modal>
     </div>

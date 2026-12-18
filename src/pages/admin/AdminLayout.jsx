@@ -13,7 +13,16 @@ import AdminSecurityTab from './AdminSecurityTab';
 import AdminAnalyticsTab from './AdminAnalyticsTab';
 
 export default function AdminLayout() {
-  const { state, activeTerm, activeTermSubjects, adminTab } = useApp();
+  const { state, currentUser, isSuperAdmin, activeTerm, activeTermSubjects, adminTab } = useApp();
+  const perms = currentUser?.permissions || {};
+  const canTab = (t) => {
+    if (isSuperAdmin) return true;
+    if (t === 'exams' || t === 'lessons' || t === 'upload') return Boolean(perms.manage_exams || perms.publish_exams);
+    if (t === 'schedules') return Boolean(perms.manage_schedules);
+    if (t === 'academic') return Boolean(perms.manage_academic);
+    if (t === 'notifications') return Boolean(perms.manage_notifications);
+    return false;
+  };
   const totalStudents = Object.values(state.users || {}).filter((u) => u.role === 'student').length;
   const termExamsCount = (state.exams || []).filter((e) => e.termId === activeTerm?.id).length;
   const termLessonsCount = (state.lessons || []).filter((l) => l.termId === activeTerm?.id).length;
@@ -46,16 +55,24 @@ export default function AdminLayout() {
         </div>
       </div>
 
-      {adminTab === 'exams' && <AdminExamsTab />}
-      {adminTab === 'lessons' && <AdminLessonsTab />}
-      {adminTab === 'schedules' && <AdminSchedulesTab />}
-      {adminTab === 'upload' && <AdminUploadTab />}
-      {adminTab === 'academic' && <AdminAcademicTab />}
-      {adminTab === 'notifications' && <AdminNotificationsTab />}
-      {adminTab === 'users' && <AdminUsersTab />}
-      {adminTab === 'settings' && <AdminSettingsTab />}
-      {adminTab === 'security' && <AdminSecurityTab />}
-      {adminTab === 'analytics' && <AdminAnalyticsTab />}
+      {!canTab(adminTab) ? (
+        <div className="glass-card rounded-3xl p-8 text-center text-sm font-black text-rose-400">
+          🔒 ليس لديك صلاحية للوصول إلى هذا القسم — هذا القسم حصري للإدارة الرئيسية (KH).
+        </div>
+      ) : (
+        <>
+          {adminTab === 'exams' && <AdminExamsTab />}
+          {adminTab === 'lessons' && <AdminLessonsTab />}
+          {adminTab === 'schedules' && <AdminSchedulesTab />}
+          {adminTab === 'upload' && <AdminUploadTab />}
+          {adminTab === 'academic' && <AdminAcademicTab />}
+          {adminTab === 'notifications' && <AdminNotificationsTab />}
+          {adminTab === 'users' && <AdminUsersTab />}
+          {adminTab === 'settings' && <AdminSettingsTab />}
+          {adminTab === 'security' && <AdminSecurityTab />}
+          {adminTab === 'analytics' && <AdminAnalyticsTab />}
+        </>
+      )}
     </div>
   );
 }

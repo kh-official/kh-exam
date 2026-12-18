@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { ArrowRight, BookOpen, CheckCircle2, Trophy, Play, Shuffle, Layers, Award, Lock } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import Modal from '../components/common/Modal';
@@ -17,6 +17,8 @@ export default function SubjectPage() {
   const [flashcardsOpen, setFlashcardsOpen] = useState(false);
   const [fcIdx, setFcIdx] = useState(0);
   const [fcFlipped, setFcFlipped] = useState(false);
+  // Pre-warm PDF.js engine quietly in background so PDFs open noticeably faster
+  useEffect(() => { import('pdfjs-dist').catch(() => {}); }, []);
 
   const sub = state.subjects.find((s) => s.id === activeSubjectId);
   if (!sub) return null;
@@ -27,8 +29,14 @@ export default function SubjectPage() {
   const chapterExams = visibleExams.filter((e) => e.category === 'chapter');
   const generalExams = visibleExams.filter((e) => e.category === 'exam');
 
-  const filteredLessons = chapterFilter === 'all' ? allLessons : allLessons.filter((l) => l.chapterId === chapterFilter);
-  const filteredExams = tab === 'exams' ? generalExams : (chapterFilter === 'all' ? chapterExams : chapterExams.filter((e) => (e.chapters || []).includes(chapterFilter)));
+  const canceledChapterIds = new Set(chapters.filter((c) => c.canceled).map((c) => c.id));
+  const selectedChapterObj = chapterFilter === 'all' ? null : chapters.find((c) => c.id === chapterFilter);
+  const isSelectedChapterCanceled = Boolean(selectedChapterObj?.canceled);
+  const activeLessons = allLessons.filter((l) => !canceledChapterIds.has(l.chapterId));
+  const activeChapterExams = chapterExams.filter((e) => !(e.chapters || []).some((cid) => canceledChapterIds.has(cid)));
+  const filteredLessons = isSelectedChapterCanceled ? [] : (chapterFilter === 'all' ? activeLessons : activeLessons.filter((l) => l.chapterId === chapterFilter));
+  const filteredExams = isSelectedChapterCanceled ? [] : (tab === 'exams' ? generalExams : (chapterFilter === 'all' ? activeChapterExams : activeChapterExams.filter((e) => (e.chapters || []).includes(chapterFilter))));
+  const isNewItem = (dt) => Boolean(dt && (Date.now() - new Date(dt).getTime() < 48 * 60 * 60 * 1000));
   const myAttempts = (state.attempts || []).filter((a) => a.userKey === currentUserKey && a.subjectId === sub.id);
 
   // Study Gate Check
@@ -123,7 +131,7 @@ export default function SubjectPage() {
       )}
 
       {tab === 'study' ? (
-        !filteredLessons.length ? <div className="glass-card rounded-3xl p-10 text-center text-sm font-bold text-slate-400">لا توجد شروحات منشورة في هذا الفصل حالياً.</div> : (
+        isSelectedChapterCanceled ? <div className="glass-card rounded-3xl p-10 text-center space-y-2 border border-rose-500/40"><div className="text-3xl">🚫</div><div className="text-base font-black text-rose-400">هذا الفصل ملغي من المنهج هذا الترم</div><div className="text-xs font-bold text-slate-400">تم إخفاء محتوى «{selectedChapterObj?.name}» تلقائياً لأنه ملغي بقرار الإدارة.</div></div> : !filteredLessons.length ? <div className="glass-card rounded-3xl p-10 text-center text-sm font-bold text-slate-400">لا توجد شروحات منشورة في هذا الفصل حالياً.</div> : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {filteredLessons.map((l) => {
               const done = isLessonCompleted(l.id);
@@ -136,14 +144,19 @@ export default function SubjectPage() {
                       <span className={`px-2.5 py-0.5 rounded-lg text-[10px] font-black ${done ? 'bg-emerald-500/15 text-emerald-400' : 'bg-kh-accent/15 text-kh-accent'}`}>{done ? '✅ أتممت المذاكرة' : '📖 شرح الفصل'}{chObj ? ` • ${chObj.name}` : ''}</span>
                       {l.pdfUrl && <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-[#0d181c] text-kh-gold text-[10px] font-black">📄 PDF مدمج</span>}
                     </div>
-                    <h3 className="font-black text-sm sm:text-base">{l.title}</h3>
+                    <h3 className="font-black text-sm sm:text-base flex items-center gap-1.5 flex-wrap"><span>{l.title}</span>{!done && isNewItem(l.updatedAt || l.createdAt) && <span className="px-2 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black animate-pulse">جديد NEW</span>}</h3>
                   </div>
                   <div className="space-y-2">
                     <button type="button" onClick={() => openLesson(l.id)} className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-black flex items-center justify-center gap-1.5"><BookOpen className="w-4 h-4" /><span>{done ? 'مراجعة الشرح مرة أخرى' : 'افتح الشرح داخل المنصة'}</span></button>
                     {done && linkedExams.length > 0 && (
                       <div className="p-3 rounded-xl bg-kh-accent/10 border border-kh-accent/35 space-y-1.5">
                         <div className="text-[11px] font-extrabold text-kh-accent flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /><span>الامتحانات المفتوحة بعد الشرح:</span></div>
-                        {linkedExams.map((ex) => <button key={ex.id} type="button" onClick={() => startExam(ex, 'exam')} className="w-full py-2 px-3 rounded-lg bg-kh-accent text-[#0c171b] text-xs font-black">🎯 ابدأ امتحان: {ex.title}</button>)}
+                        {linkedExams.map((ex) => (
+                          <div key={ex.id} className="flex items-center gap-1.5">
+                            <button type="button" onClick={() => startExam(ex, 'study')} className="flex-1 py-2 px-2.5 rounded-lg bg-kh-accent text-[#0c171b] text-xs font-black">📖 مذاكرة: {ex.title}</button>
+                            <button type="button" onClick={() => startExam(ex, 'exam')} className="py-2 px-3 rounded-lg bg-amber-500/20 text-kh-gold border border-amber-500/35 text-xs font-black shrink-0">⏱️ محاكاة</button>
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>
@@ -157,6 +170,11 @@ export default function SubjectPage() {
           {tab === 'exams' && (
             <div className="glass-card rounded-2xl p-3.5 border border-kh-gold/35 bg-amber-500/10 flex items-center gap-2 text-xs font-extrabold text-kh-gold"><Trophy className="w-4 h-4 shrink-0" /><span>الاختبارات الشاملة (ميدتيرم / فاينل / شاملة على المنهج بالكامل).</span></div>
           )}
+          {isSelectedChapterCanceled ? (
+            <div className="glass-card rounded-3xl p-10 text-center space-y-2 border border-rose-500/40"><div className="text-3xl">🚫</div><div className="text-base font-black text-rose-400">هذا الفصل ملغي من المنهج هذا الترم</div><div className="text-xs font-bold text-slate-400">تم إخفاء امتحانات «{selectedChapterObj?.name}» تلقائياً لأنه ملغي بقرار الإدارة.</div></div>
+          ) : !filteredExams.length ? (
+            <div className="glass-card rounded-3xl p-10 text-center text-sm font-bold text-slate-400">لا توجد امتحانات منشورة في هذا التصنيف حالياً.</div>
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {filteredExams.map((ex) => {
               const blocker = getBlockingLesson(ex.id);
@@ -169,7 +187,7 @@ export default function SubjectPage() {
                       <span className="px-2.5 py-0.5 rounded-lg bg-slate-100 dark:bg-[#0d181c] text-[11px] font-black font-latin">{ex.code}</span>
                       <span className="px-2.5 py-0.5 rounded-lg bg-kh-accent/15 text-kh-accent text-[11px] font-black">{(ex.questions || []).length} سؤال • {ex.durationMin} دقيقة</span>
                     </div>
-                    <h3 className="font-black text-base">{ex.title}</h3>
+                    <h3 className="font-black text-base flex items-center gap-1.5 flex-wrap"><span>{ex.title}</span>{firstPct === null && isNewItem(ex.createdAt) && <span className="px-2 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black animate-pulse">جديد NEW</span>}</h3>
                     {firstPct !== null && <div className="text-xs font-extrabold text-kh-gold">⚖️ درجة محاولتك الأولى: {firstPct}%</div>}
                     {blocker && <div className="text-[11px] font-extrabold text-rose-400 flex items-center gap-1"><Lock className="w-3.5 h-3.5" /><span>مغلق ببوابة الدراسة: أتمم شرح «{blocker.title}» أولاً</span></div>}
                   </div>
@@ -188,6 +206,7 @@ export default function SubjectPage() {
               );
             })}
           </div>
+          )}
         </div>
       )}
 

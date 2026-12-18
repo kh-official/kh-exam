@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { SlidersHorizontal, Download, Upload, ShieldAlert, RotateCcw, Construction, UserCheck, UserX } from 'lucide-react';
+import { broadcastLiveSignal } from '../../services/dataService';
+import React, { useState, useEffect } from 'react';
+import { SlidersHorizontal, Download, Upload, ShieldAlert, RotateCcw } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { formatArabicDate } from '../../utils/formatters';
 
@@ -30,29 +31,6 @@ export default function AdminSettingsTab() {
   const [waGroup, setWaGroup] = useState(state.config?.whatsappGroupUrl || '');
   const [waAdmin, setWaAdmin] = useState(state.config?.whatsappAdminUrl || '');
 
-  const regOpen = state.config?.registrationOpen !== false;
-  const maintenanceMode = Boolean(state.config?.maintenanceMode);
-
-  const toggleRegistration = () => {
-    const nextVal = !regOpen;
-    updateState((prev) => ({
-      ...prev,
-      config: { ...prev.config, registrationOpen: nextVal },
-      auditLogs: [{ id: Date.now(), actor: 'KH', action: nextVal ? 'فتح تسجيل الطلاب الجدد' : 'إغلاق تسجيل الطلاب الجدد', createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
-    }));
-    showToast(nextVal ? 'تم فتح تسجيل الطلاب الجدد ✓' : 'تم إغلاق تسجيل الحسابات الجديدة ✕', 'info');
-  };
-
-  const toggleMaintenance = () => {
-    const nextVal = !maintenanceMode;
-    updateState((prev) => ({
-      ...prev,
-      config: { ...prev.config, maintenanceMode: nextVal },
-      auditLogs: [{ id: Date.now(), actor: 'KH', action: nextVal ? 'تشغيل وضع الصيانة' : 'إيقاف وضع الصيانة', createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
-    }));
-    showToast(nextVal ? '🚧 تم تفعيل وضع الصيانة (الطلاب يرون شاشة الصيانة الآن)' : '✅ تم إيقاف وضع الصيانة وعادت المنصة للعمل', 'info');
-  };
-
   const saveSettings = (e) => {
     e.preventDefault();
     const pName = platformName.trim() || 'KH EXAM';
@@ -77,7 +55,23 @@ export default function AdminSettingsTab() {
       },
       auditLogs: [{ id: Date.now(), actor: 'KH', action: 'تحديث نصوص وهوية المنصة والروابط', createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
     }));
-    showToast('تم حفظ نصوص وهوية المنصة وروابط واتساب بنجاح ✓', 'success');
+    broadcastLiveSignal('config_patch', {
+      platformName: pName,
+      urgentBanner: urgentBanner.trim(),
+      whatsappGroupUrl: waGroup.trim(),
+      whatsappAdminUrl: waAdmin.trim(),
+      texts: {
+        platformName: pName,
+        platformSubtitle: platformSubtitle.trim() || DEFAULT_TEXTS.platformSubtitle,
+        studentWelcomeSub: studentWelcomeSub.trim() || DEFAULT_TEXTS.studentWelcomeSub,
+        footerBrand: footerBrand.trim() || DEFAULT_TEXTS.footerBrand,
+        footerCopyright: footerCopyright.trim() || DEFAULT_TEXTS.footerCopyright,
+        privacyNotice: privacyNotice.trim() || DEFAULT_TEXTS.privacyNotice,
+        regClosedMsg: regClosedMsg.trim() || DEFAULT_TEXTS.regClosedMsg,
+        noExamsMsg: noExamsMsg.trim() || DEFAULT_TEXTS.noExamsMsg
+      }
+    });
+    showToast('تم حفظ نصوص وهوية المنصة وروابط واتساب ومزامنتها لحظياً ✓', 'success');
   };
 
   const restoreDefaultTexts = () => {
@@ -90,6 +84,35 @@ export default function AdminSettingsTab() {
     setRegClosedMsg(DEFAULT_TEXTS.regClosedMsg);
     setNoExamsMsg(DEFAULT_TEXTS.noExamsMsg);
     showToast('تمت استعادة النصوص الافتراضية — اضغط «حفظ النصوص» للتطبيق', 'info');
+  };
+
+  const [autoBackupDate, setAutoBackupDate] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('kh_exam_auto_backup_latest') || 'null')?.savedAt || ''; } catch { return ''; }
+  });
+
+  // Passive automatic daily safety snapshot in browser storage (zero cloud impact)
+  useEffect(() => {
+    if (!isSuperAdmin || !state?.config) return;
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      const cur = JSON.parse(localStorage.getItem('kh_exam_auto_backup_latest') || 'null');
+      if (!cur || (cur.savedAt || '').slice(0, 10) !== today) {
+        const snap = { savedAt: new Date().toISOString(), data: state };
+        localStorage.setItem('kh_exam_auto_backup_latest', JSON.stringify(snap));
+        setAutoBackupDate(snap.savedAt);
+      }
+    } catch {}
+  }, [isSuperAdmin]);
+
+  const restoreAutoBackup = () => {
+    try {
+      const snap = JSON.parse(localStorage.getItem('kh_exam_auto_backup_latest') || 'null');
+      if (!snap?.data?.config) return showToast('لا توجد نسخة تلقائية محفوظة بعد', 'warning');
+      updateState(() => snap.data, { immediate: true });
+      showToast('تمت استعادة آخر نسخة احتياطية تلقائية بنجاح ✓', 'success');
+    } catch {
+      showToast('تعذر قراءة النسخة التلقائية', 'error');
+    }
   };
 
   const exportFullBackup = () => {
@@ -122,45 +145,6 @@ export default function AdminSettingsTab() {
 
   return (
     <div className="space-y-6">
-      {/* Quick Master Controls: Registration Open/Close + Maintenance Mode (Exclusive to KH) */}
-      {isSuperAdmin && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="glass-card rounded-3xl p-5 flex items-center justify-between gap-3 border border-slate-200 dark:border-[#243d46]">
-            <div>
-              <div className="font-black text-sm">تسجيل الطلاب الجدد</div>
-              <div className="text-[11px] font-bold text-slate-400 mt-0.5">التحكم الفوري في فتح أو إغلاق إنشاء الحسابات</div>
-            </div>
-            <button
-              type="button"
-              onClick={toggleRegistration}
-              className={`px-4 py-2.5 rounded-2xl text-xs font-black inline-flex items-center gap-1.5 transition shrink-0 ${
-                regOpen ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
-              }`}
-            >
-              {regOpen ? <><UserCheck className="w-4 h-4" /><span>التسجيل مفتوح ✓</span></> : <><UserX className="w-4 h-4" /><span>التسجيل مغلق ✕</span></>}
-            </button>
-          </div>
-
-          <div className="glass-card rounded-3xl p-5 flex items-center justify-between gap-3 border border-amber-500/35">
-            <div>
-              <div className="font-black text-sm flex items-center gap-1.5">
-                <Construction className="w-4 h-4 text-kh-gold" /><span>وضع الصيانة (حصري لـ KH)</span>
-              </div>
-              <div className="text-[11px] font-bold text-slate-400 mt-0.5">يقفل المنصة مؤقتاً عن الطلاب أثناء التحديثات</div>
-            </div>
-            <button
-              type="button"
-              onClick={toggleMaintenance}
-              className={`px-4 py-2.5 rounded-2xl text-xs font-black shrink-0 transition ${
-                maintenanceMode ? 'bg-amber-500 text-[#0c171b]' : 'bg-slate-200 dark:bg-[#192d35] text-slate-200'
-              }`}
-            >
-              {maintenanceMode ? '🚧 الصيانة مفعّلة (إيقاف)' : 'تشغيل وضع الصيانة'}
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Platform Identity, Texts, WhatsApp & Urgent Banner */}
       <form onSubmit={saveSettings} className="glass-card rounded-3xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -223,7 +207,7 @@ export default function AdminSettingsTab() {
       <div className="glass-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="font-black text-sm">💾 النسخ الاحتياطي والاستعادة الكاملة (JSON)</h3>
-          <p className="text-xs font-bold text-slate-400">احتفظ بنسخة كاملة من كل المواد والامتحانات والطلاب واستعدها في أي وقت.</p>
+          <p className="text-xs font-bold text-slate-400">احتفظ بنسخة كاملة من كل المواد والامتحانات والطلاب — ويتم حفظ نسخة أمان تلقائية يومياً{autoBackupDate ? ` (آخر نسخة تلقائية: ${formatArabicDate(autoBackupDate)})` : ""}.</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={exportFullBackup} className="px-4 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black inline-flex items-center gap-1.5">
@@ -233,6 +217,7 @@ export default function AdminSettingsTab() {
             <Upload className="w-4 h-4" /><span>استعادة من ملف JSON</span>
             <input type="file" accept=".json,application/json" onChange={importFullBackup} className="hidden" />
           </label>
+          {autoBackupDate && <button type="button" onClick={restoreAutoBackup} className="px-4 py-2.5 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/35 text-xs font-black">استعادة آخر نسخة تلقائية ↻</button>}
         </div>
       </div>
 

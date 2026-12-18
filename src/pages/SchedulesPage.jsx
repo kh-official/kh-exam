@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { CalendarDays, Clock, MapPin, ArrowLeft, SlidersHorizontal, ExternalLink, CalendarRange } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import ExamCountdownBanner from '../components/common/ExamCountdownBanner';
 import { ARABIC_DAYS, SCHEDULE_TYPES, formatTime12h, daysUntilDate } from '../utils/formatters';
 import {
   AGENDA_MILESTONES,
   getWeekStartSaturday, getNextWeekStartSaturday, formatWeekRangeAr,
-  isLectureVisibleForWeek, isLectureVisibleForStudent, isExamScheduleVisibleForStudent, formatLectureAudience
+  isLectureVisibleForWeek, isLectureVisibleForStudent, isLectureCanceledForWeek, isExamScheduleVisibleForStudent, formatLectureAudience
 } from '../utils/scheduleHelpers';
 
 // Display university week starting from Saturday -> Friday
@@ -37,11 +38,22 @@ export default function SchedulesPage() {
   const visibleTermExamSchedulesAll = (state.examSchedules || [])
     .filter((s) => s.termId === activeTerm?.id)
     .filter((s) => isExamScheduleVisibleForStudent(s, currentUser, activeTerm?.id));
+  const upcomingAllExamsCount = visibleTermExamSchedulesAll.filter((s) => {
+    const dLeft = daysUntilDate(s.examDate);
+    return dLeft === null || dLeft >= 0;
+  }).length;
   const termExamSchedules = visibleTermExamSchedulesAll
-    .filter((s) => examTypeTab === 'all' || s.scheduleType === examTypeTab)
-    .sort((a, b) => (a.examDate || '').localeCompare(b.examDate || ''));
+    .filter((s) => {
+      if (examTypeTab === 'all') {
+        const dLeft = daysUntilDate(s.examDate);
+        return dLeft === null || dLeft >= 0; // "الكل" shows ONLY upcoming / non-expired exams!
+      }
+      return s.scheduleType === examTypeTab;
+    })
+    .sort((a, b) => (a.examDate || '').localeCompare(b.examDate || '') || (a.examTime || '').localeCompare(b.examTime || ''));
 
   const filledMilestones = AGENDA_MILESTONES.filter((m) => Boolean(termAgenda[m.key]));
+  const termHolidays = Array.isArray(termAgenda.holidays) ? termAgenda.holidays : [];
 
   const todayDay = new Date().getDay();
   const todayDateStr = new Date().toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
@@ -72,6 +84,8 @@ export default function SchedulesPage() {
           </button>
         </div>
       </div>
+
+      <ExamCountdownBanner onOpenSchedule={() => setMainTab('exams')} />
 
       {mainTab === 'lectures' && (
         <div className="space-y-4">
@@ -176,7 +190,7 @@ export default function SchedulesPage() {
 
           <div className="flex items-center gap-2 overflow-x-auto pb-1 custom-scroll">
             <button type="button" onClick={() => setExamTypeTab('all')} className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-black transition ${examTypeTab === 'all' ? 'bg-kh-accent text-[#0c171b]' : 'glass-card text-slate-400'}`}>
-              الكل ({visibleTermExamSchedulesAll.length})
+              الكل ({upcomingAllExamsCount})
             </button>
             {SCHEDULE_TYPES.map((st) => {
               const cnt = visibleTermExamSchedulesAll.filter((s) => s.scheduleType === st.id).length;
@@ -279,6 +293,19 @@ export default function SchedulesPage() {
                     </div>
                   );
                 })}
+              </div>
+            )}
+            {termHolidays.length > 0 && (
+              <div className="pt-4 mt-2 border-t border-slate-200 dark:border-[#213840] space-y-2.5">
+                <h3 className="font-black text-sm text-emerald-400">🌴 الإجازات والعطلات الرسمية</h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {termHolidays.map((h) => (
+                    <div key={h.id} className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 space-y-1">
+                      <div className="font-black text-sm text-emerald-400">🌴 {h.name}</div>
+                      <div className="text-xs font-black font-latin text-kh-gold">📅 {h.date}</div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>

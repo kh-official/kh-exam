@@ -237,7 +237,7 @@ export const LIVE_MIGRATED_LESSONS = [
       "ex_mxqiwkgn_v4tpd"
     ],
     "requireGate": true,
-    "published": true,
+    "published": false,
     "createdBy": "kh",
     "createdAt": "2026-12-16T18:49:59.119Z",
     "updatedAt": "2026-12-16T19:33:47.641Z"
@@ -254,7 +254,7 @@ export const LIVE_MIGRATED_LESSONS = [
       "ex_mxqj2b3x_1fdfr"
     ],
     "requireGate": true,
-    "published": true,
+    "published": false,
     "createdBy": "kh",
     "createdAt": "2026-12-16T18:49:18.086Z",
     "updatedAt": "2026-12-16T19:33:58.719Z"
@@ -271,7 +271,7 @@ export const LIVE_MIGRATED_LESSONS = [
       "law_ch3_01"
     ],
     "requireGate": true,
-    "published": true,
+    "published": false,
     "createdBy": "kh",
     "createdAt": "2026-12-16T18:48:29.748Z",
     "updatedAt": "2026-12-16T18:48:29.748Z"
@@ -288,7 +288,7 @@ export const LIVE_MIGRATED_LESSONS = [
       "ex_mxqivvlx_2d6i9"
     ],
     "requireGate": true,
-    "published": true,
+    "published": false,
     "createdBy": "kh",
     "createdAt": "2026-12-16T18:47:38.188Z",
     "updatedAt": "2026-12-17T06:38:13.864Z"
@@ -305,7 +305,7 @@ export const LIVE_MIGRATED_LESSONS = [
       "law_ch2_02"
     ],
     "requireGate": true,
-    "published": true,
+    "published": false,
     "createdBy": "kh",
     "createdAt": "2026-12-16T18:46:42.862Z",
     "updatedAt": "2026-12-16T18:46:42.862Z"
@@ -322,7 +322,7 @@ export const LIVE_MIGRATED_LESSONS = [
       "law_ch2_01"
     ],
     "requireGate": true,
-    "published": true,
+    "published": false,
     "createdBy": "kh",
     "createdAt": "2026-12-16T18:45:43.192Z",
     "updatedAt": "2026-12-16T18:45:43.192Z"
@@ -339,7 +339,7 @@ export const LIVE_MIGRATED_LESSONS = [
       "ex_mxqissmy_va3r5"
     ],
     "requireGate": true,
-    "published": true,
+    "published": false,
     "createdBy": "kh",
     "createdAt": "2026-12-16T18:44:45.212Z",
     "updatedAt": "2026-12-17T06:37:37.846Z"
@@ -356,7 +356,7 @@ export const LIVE_MIGRATED_LESSONS = [
       "law_ch1_02"
     ],
     "requireGate": true,
-    "published": true,
+    "published": false,
     "createdBy": "kh",
     "createdAt": "2026-12-16T18:43:33.005Z",
     "updatedAt": "2026-12-16T18:43:33.005Z"
@@ -373,7 +373,7 @@ export const LIVE_MIGRATED_LESSONS = [
       "law_ch1_01"
     ],
     "requireGate": true,
-    "published": true,
+    "published": false,
     "createdBy": "kh",
     "createdAt": "2026-12-16T18:25:27.202Z",
     "updatedAt": "2026-12-16T18:25:27.202Z"

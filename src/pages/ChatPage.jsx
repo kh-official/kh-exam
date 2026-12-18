@@ -3,11 +3,12 @@ import { Send, Plus, Trash2, MessageSquare, Lock, Unlock, UserCheck } from 'luci
 import { useApp } from '../context/AppContext';
 import Watermark from '../components/common/Watermark';
 import { uid } from '../utils/crypto';
+import { broadcastLiveSignal } from '../services/dataService';
 
 export default function ChatPage() {
   const {
     state, updateState, currentUser, currentUserKey, isSuperAdmin, isAdmin,
-    activeTerm, activeTermSubjects, showToast
+    activeTerm, activeTermSubjects, addNotification, showToast
   } = useApp();
 
   const [tab, setTab] = useState('dm'); // dm | groups
@@ -65,9 +66,15 @@ export default function ChatPage() {
     updateState((prev) => ({
       ...prev,
       chat: { ...prev.chat, groups: { ...(prev.chat?.groups || {}), [id]: grp } }
-    }));
+    }), { immediate: true });
+    const subName = state.subjects.find((s) => s.id === newGrpSub)?.name || '';
+    addNotification({
+      title: `👥 جروب جديد${subName ? ` — ${subName}` : ''}`,
+      message: `تم إنشاء جروب «${grp.name}» — ادخل صفحة الشات للمشاركة الآن!`
+    });
     setNewGrpName('');
-    showToast('تم إنشاء جروب المادة بنجاح ✓', 'success');
+    broadcastLiveSignal('chat_action', { type: 'create_group', grp });
+    showToast('تم إنشاء جروب المادة وإرسال إشعار للطلاب ✓', 'success');
   };
 
   const handleToggleLockGroup = (grp) => {
@@ -77,7 +84,8 @@ export default function ChatPage() {
         ...prev.chat,
         groups: { ...(prev.chat?.groups || {}), [grp.id]: { ...grp, locked: !grp.locked } }
       }
-    }));
+    }), { immediate: true });
+    broadcastLiveSignal('chat_action', { type: 'lock_group', gid: grp.id, locked: !grp.locked });
     showToast(grp.locked ? 'تم فتح الكتابة في الجروب' : 'تم قفل الكتابة في الجروب (للقراءة فقط)', 'info');
   };
 
@@ -88,8 +96,9 @@ export default function ChatPage() {
       delete nextGroups[gid];
       delete nextMsgs[gid];
       return { ...prev, chat: { ...prev.chat, groups: nextGroups, groupMsgs: nextMsgs } };
-    });
+    }, { immediate: true });
     if (activeGroupId === gid) setActiveGroupId(null);
+    broadcastLiveSignal('chat_action', { type: 'delete_group', gid });
     showToast('تم حذف الجروب نهائياً من عند الجميع ✓', 'info');
   };
 
@@ -100,8 +109,9 @@ export default function ChatPage() {
       delete nextThreads[tid];
       delete nextMsgs[tid];
       return { ...prev, chat: { ...prev.chat, dmThreads: nextThreads, dmMsgs: nextMsgs } };
-    });
+    }, { immediate: true });
     if (activeDmId === tid) setActiveDmId(null);
+    broadcastLiveSignal('chat_action', { type: 'delete_dm', tid });
     showToast('تم حذف المحادثة الخاصة بالكامل ✓', 'info');
   };
 
@@ -116,7 +126,8 @@ export default function ChatPage() {
           [roomId]: (prev.chat?.[key]?.[roomId] || []).map((m) => (m.id === msgId ? { ...m, deleted: true } : m))
         }
       }
-    }));
+    }), { immediate: true });
+    broadcastLiveSignal('chat_action', { type: 'delete_msg', key, roomId, msgId });
     showToast('تم حذف الرسالة (تظل مرئية للأدمن الرئيسي KH فقط للرقابة)', 'info');
   };
 
@@ -146,7 +157,8 @@ export default function ChatPage() {
           [key]: { ...(prev.chat?.[key] || {}), [roomId]: [...(prev.chat?.[key]?.[roomId] || []), m] }
         }
       };
-    });
+    }, { immediate: true });
+    broadcastLiveSignal('chat_msg', { key, roomId, roomType, groupName: roomType === 'group' ? (state.chat?.groups?.[roomId]?.name || '') : '', msg: m, thread: roomType === 'dm' ? state.chat?.dmThreads?.[roomId] : null });
     setMsgText('');
   };
 

@@ -5,14 +5,9 @@ import { LIVE_MIGRATED_SUBJECTS, LIVE_MIGRATED_LESSONS, LIVE_MIGRATED_CONFIG } f
 
 const STORAGE_KEY = 'kh_exam_pro_v3_state';
 const SESSION_KEY = 'kh_exam_pro_v3_session';
+const REV_STORAGE_KEY = 'kh_exam_pro_v3_rev';
 const LIVE_MIGRATION_VERSION = 2;
 
-/**
- * Ensures all 8 standard university terms (Years 1–4 × 2 Terms) always exist,
- * and seamlessly upgrades older browser localStorage caches with the complete
- * live migrated data (22 exams / 1,161 Qs, 9 Law lessons, 5 subjects / 35 chapters)
- * without overwriting any custom items the admin added locally.
- */
 function ensureAll8Terms(state, seed) {
   const existingTerms = Array.isArray(state?.config?.terms) ? state.config.terms : [];
   const byId = Object.fromEntries(existingTerms.map((t) => [t.id, t]));
@@ -40,9 +35,7 @@ function ensureAll8Terms(state, seed) {
     terms: mergedTerms
   };
 
-  // Auto-upgrade older localStorage caches to LIVE_MIGRATION_VERSION (22 exams, 9 lessons, 35 chapters)
   if ((state.migrationVersion || 0) < LIVE_MIGRATION_VERSION || (nextExams.length === 0 && nextLessons.length === 0)) {
-    // 1. Merge subjects & chapters (upgrade existing 5 subjects with all 35 live chapters, keep any custom ones)
     const liveSubMap = Object.fromEntries(LIVE_MIGRATED_SUBJECTS.map((s) => [s.id, s]));
     const updatedSubs = LIVE_MIGRATED_SUBJECTS.map((liveS) => {
       const curS = nextSubjects.find((s) => s.id === liveS.id);
@@ -58,17 +51,14 @@ function ensureAll8Terms(state, seed) {
     });
     nextSubjects = updatedSubs;
 
-    // 2. Merge lessons (replace old demo lesson with all 9 real live Law lessons, preserve any custom admin lessons)
     const liveLesIds = new Set(LIVE_MIGRATED_LESSONS.map((l) => l.id));
     const customLessons = nextLessons.filter((l) => l.id !== 'les_law_ch1_m1' && !liveLesIds.has(l.id));
     nextLessons = [...LIVE_MIGRATED_LESSONS, ...customLessons];
 
-    // 3. Merge exams (upgrade to all 22 live exams / 1,161 verified questions, preserve any custom admin exams)
     const liveExamIds = new Set(INITIAL_QUESTION_BANK_EXAMS.map((e) => e.id));
     const customExams = nextExams.filter((e) => !liveExamIds.has(e.id));
     nextExams = [...INITIAL_QUESTION_BANK_EXAMS, ...customExams];
 
-    // 4. Fill live WhatsApp links if empty locally
     if (!nextConfig.whatsappGroupUrl && LIVE_MIGRATED_CONFIG.whatsappGroupUrl) {
       nextConfig.whatsappGroupUrl = LIVE_MIGRATED_CONFIG.whatsappGroupUrl;
     }
@@ -85,6 +75,26 @@ function ensureAll8Terms(state, seed) {
     exams: nextExams,
     config: nextConfig
   };
+}
+
+/**
+ * Smart password-timestamp merge: guarantees an older device can NEVER overwrite
+ * a newer passwordHash set on another device.
+ */
+function mergeUsersPreservingNewerPasswords(baseUsers = {}, incomingUsers = {}) {
+  const merged = { ...baseUsers, ...incomingUsers };
+  Object.keys(baseUsers).forEach((k) => {
+    const b = baseUsers[k];
+    const inc = incomingUsers[k];
+    if (b && inc && (b.passwordUpdatedAt || 0) > (inc.passwordUpdatedAt || 0)) {
+      merged[k] = {
+        ...inc,
+        passwordHash: b.passwordHash,
+        passwordUpdatedAt: b.passwordUpdatedAt
+      };
+    }
+  });
+  return merged;
 }
 
 export function loadLocalState() {
@@ -128,38 +138,112 @@ export function saveSessionUserKey(userKey) {
 }
 
 /**
- * Supabase Full Bidirectional Cloud Sync Helpers
- * Automatically syncs 100% of platform state (exams, lessons, schedules, agenda, chat, users, settings)
- * across all connected Admin & Student devices via public.app_state + Realtime.
+ * Rock-Solid Monotonic Bidirectional Cloud Sync (Zero Stale-Overwrite / Zero Bounce-Back)
+ * - Sequential push queue guarantees rapid clicks NEVER overtake each other.
+ * - _pushInFlight + _cooldownUntil lock prevents background polls / Realtime echoes from
+ *   reverting local edits while an upload is in progress.
+ * - Strict monotonic rev check (remoteRev <= _knownRev) blocks older cloud snapshots forever.
  */
-let _pushTimer = null;
-let _lastPushedRev = 0;
-
-export function getLastPushedRev() {
-  return _lastPushedRev;
+let _broadcastChannel = null;
+export function setLiveBroadcastChannel(ch) {
+  _broadcastChannel = ch;
+}
+export function broadcastLiveSignal(event, payload = {}) {
+  try {
+    if (_broadcastChannel) {
+      _broadcastChannel.send({ type: 'broadcast', event, payload });
+    }
+  } catch {}
 }
 
-export function pushStateToSupabase(nextState) {
-  if (!isSupabaseConfigured || !supabase || !nextState) return;
-  if (_pushTimer) clearTimeout(_pushTimer);
-  _pushTimer = setTimeout(async () => {
+let _pushTimer = null;
+let _knownRev = (() => {
+  try { return Number(localStorage.getItem(REV_STORAGE_KEY) || 0); } catch { return 0; }
+})();
+let _pushInFlight = false;
+let _queuedState = null;
+let _queuedResolvers = [];
+let _syncHoldUntil = 0;
+
+function setKnownRev(rev) {
+  if (rev > _knownRev) {
+    _knownRev = rev;
+    try { localStorage.setItem(REV_STORAGE_KEY, String(rev)); } catch {}
+  }
+}
+
+export function holdIncomingSync(ms = 6000) {
+  _syncHoldUntil = Math.max(_syncHoldUntil, Date.now() + ms);
+}
+
+export function isCloudPushBusy() {
+  return _pushInFlight || _queuedState !== null || _pushTimer !== null || Date.now() < _syncHoldUntil;
+}
+
+async function _flushPushQueue() {
+  if (_pushInFlight) return;
+  while (_queuedState) {
+    const payload = _queuedState;
+    const resolvers = _queuedResolvers;
+    _queuedState = null;
+    _queuedResolvers = [];
+    _pushInFlight = true;
+    // Hold incoming background syncs until this upload finishes + 2.5s grace window
+    _syncHoldUntil = Date.now() + 3500;
+    let ok = false;
     try {
-      const rev = Date.now();
-      _lastPushedRev = rev;
-      await supabase.from('app_state').upsert({
+      const rev = Math.max(Date.now(), _knownRev + 1);
+      setKnownRev(rev);
+      const { error } = await supabase.from('app_state').upsert({
         id: 'main',
-        data: nextState,
+        data: payload,
         rev,
         updated_at: new Date().toISOString()
       });
+      if (error) throw error;
+      ok = true;
+      _syncHoldUntil = Date.now() + 1500;
+      broadcastLiveSignal('state_rev', { rev });
     } catch (err) {
       console.warn('Supabase push warning:', err);
+    } finally {
+      _pushInFlight = false;
+      resolvers.forEach((r) => r(ok));
     }
-  }, 350);
+  }
 }
 
-export async function syncFromSupabase(currentState) {
+export function pushStateToSupabase(nextState, immediate = false) {
+  if (!isSupabaseConfigured || !supabase || !nextState) return Promise.resolve(false);
+  // Immediately lock background polls on the very first millisecond of a user click
+  _syncHoldUntil = Date.now() + 4000;
+
+  if (_pushTimer) {
+    clearTimeout(_pushTimer);
+    _pushTimer = null;
+  }
+
+  return new Promise((resolve) => {
+    _queuedState = nextState;
+    _queuedResolvers.push(resolve);
+
+    if (immediate) {
+      _flushPushQueue();
+    } else {
+      _pushTimer = setTimeout(() => {
+        _pushTimer = null;
+        _flushPushQueue();
+      }, 280);
+    }
+  });
+}
+
+export async function syncFromSupabase(currentState, forceRefresh = false) {
   if (!isSupabaseConfigured || !supabase) return { synced: false, state: currentState };
+  // NEVER overwrite local state while a local edit is uploading or queued (unless explicit forceRefresh on login)
+  if (!forceRefresh && isCloudPushBusy()) {
+    return { synced: false, state: currentState };
+  }
   try {
     const { data: row, error } = await supabase
       .from('app_state')
@@ -169,33 +253,57 @@ export async function syncFromSupabase(currentState) {
 
     if (error) throw error;
 
-    // First-ever connection to a brand-new Supabase DB: auto-seed it with our full local state!
+    // Re-check lock after network roundtrip so a click that happened mid-fetch is NEVER reverted!
+    if (!forceRefresh && isCloudPushBusy()) {
+      return { synced: false, state: currentState };
+    }
+
     if (!row || !row.data || !row.data.config) {
       const seed = createInitialSeed();
       const initial = ensureAll8Terms({ ...seed, ...currentState }, seed);
-      const rev = Date.now();
-      _lastPushedRev = rev;
-      await supabase.from('app_state').upsert({
-        id: 'main',
-        data: initial,
-        rev,
-        updated_at: new Date().toISOString()
-      });
+      await pushStateToSupabase(initial, true);
       saveLocalState(initial);
       return { synced: true, state: initial };
     }
 
-    // Ignore echo of our own push
-    if (row.rev && Number(row.rev) === _lastPushedRev) {
+    const remoteRev = Number(row.rev || 0);
+    // Strict monotonic check: ignore any cloud snapshot older than or equal to what we already have/pushed
+    if (!forceRefresh && remoteRev && remoteRev <= _knownRev) {
       return { synced: false, state: currentState };
     }
 
     const seed = createInitialSeed();
-    const merged = ensureAll8Terms({ ...seed, ...row.data }, seed);
-    saveLocalState(merged);
-    return { synced: true, state: merged };
+    const mergedRaw = ensureAll8Terms({ ...seed, ...row.data }, seed);
+    // Preserve newer passwords if local device has a more recent passwordUpdatedAt
+    if (!forceRefresh && currentState?.users) {
+      mergedRaw.users = mergeUsersPreservingNewerPasswords(currentState.users, mergedRaw.users);
+    }
+    if (remoteRev) setKnownRev(remoteRev);
+    saveLocalState(mergedRaw);
+    return { synced: true, state: mergedRaw };
   } catch (err) {
     console.warn('Supabase sync error (using local cache):', err);
+    return { synced: false, state: currentState };
+  }
+}
+
+export async function checkCloudRevAndSync(currentState) {
+  if (!isSupabaseConfigured || !supabase || isCloudPushBusy()) {
+    return { synced: false, state: currentState };
+  }
+  try {
+    const { data: meta, error } = await supabase
+      .from('app_state')
+      .select('rev')
+      .eq('id', 'main')
+      .maybeSingle();
+    if (error || !meta?.rev || isCloudPushBusy()) return { synced: false, state: currentState };
+    const remoteRev = Number(meta.rev);
+    if (remoteRev > _knownRev) {
+      return await syncFromSupabase(currentState, false);
+    }
+    return { synced: false, state: currentState };
+  } catch {
     return { synced: false, state: currentState };
   }
 }

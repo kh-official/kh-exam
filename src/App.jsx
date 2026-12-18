@@ -22,6 +22,14 @@ export default function App() {
   const { state, updateState, currentUser, currentUserKey, isAdmin, activeTerm, view, toast, showToast, logout } = useApp();
   const [pickGroup, setPickGroup] = useState('A');
   const [pickSection, setPickSection] = useState('1');
+  const [pickTrack, setPickTrack] = useState('accounting');
+  const [handledReqIds, setHandledReqIds] = useState({});
+
+  const needsTrackInModal = Boolean(
+    activeTerm?.hasTracks && (
+      activeTerm.id === 'y3t1' || !currentUser?.track || currentUser.track === 'general'
+    )
+  );
 
   const needsTermSection = Boolean(
     currentUser &&
@@ -29,6 +37,29 @@ export default function App() {
     activeTerm?.id &&
     !currentUser.termSections?.[activeTerm.id]
   );
+
+  const pendingAdminReq = (
+    currentUser?.role === 'super_admin' &&
+    state.config?.adminSecurity?.pendingApproval?.status === 'pending' &&
+    !handledReqIds[state.config.adminSecurity.pendingApproval.id] &&
+    (Date.now() - new Date(state.config.adminSecurity.pendingApproval.createdAt).getTime() < 5 * 60 * 1000)
+  ) ? state.config.adminSecurity.pendingApproval : null;
+
+  const respondAdminReq = async (decision) => {
+    if (!pendingAdminReq) return;
+    setHandledReqIds((prev) => ({ ...prev, [pendingAdminReq.id]: true }));
+    updateState((prev) => ({
+      ...prev,
+      config: {
+        ...prev.config,
+        adminSecurity: {
+          ...(prev.config?.adminSecurity || {}),
+          pendingApproval: { ...pendingAdminReq, status: decision }
+        }
+      }
+    }), { immediate: true });
+    showToast(decision === 'approved' ? 'تمت الموافقة والسماح بالدخول ✓' : 'تم رفض طلب الدخول وإيقافه ⛔', decision === 'approved' ? 'success' : 'warning');
+  };
 
   const saveTermSection = (e) => {
     e.preventDefault();
@@ -42,6 +73,7 @@ export default function App() {
           ...prev.users,
           [currentUserKey]: {
             ...u,
+            track: needsTrackInModal ? pickTrack : (u.track || 'general'),
             termSections: { ...(u.termSections || {}), [activeTerm.id]: { group: pickGroup, section: pickSection } }
           }
         }
@@ -54,6 +86,17 @@ export default function App() {
     <>
       {!currentUser ? (
         <AuthPage />
+      ) : currentUser?.suspended && currentUser.role !== 'super_admin' ? (
+        <div className="min-h-screen flex items-center justify-center p-6 bg-gradient-to-br from-[#081115] via-[#1c0f15] to-[#081115] text-white">
+          <div className="glass-card rounded-3xl p-8 max-w-md w-full text-center space-y-4 border border-rose-500/45">
+            <div className="text-5xl">🚫</div>
+            <h1 className="text-2xl font-black text-rose-400">تم تجميد حسابك مؤقتاً</h1>
+            <p className="text-xs font-bold text-slate-300 leading-relaxed">
+              تم إيقاف وصول حسابك ({currentUser.fullName}) بواسطة إدارة منصة KH EXAM. يرجى التواصل مع الإدارة للمراجعة.
+            </p>
+            <button type="button" onClick={logout} className="w-full py-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-black">تسجيل الخروج</button>
+          </div>
+        </div>
       ) : state.config?.maintenanceMode && !isAdmin ? (
         <div className="min-h-screen flex items-center justify-center p-6 bg-gradient-to-br from-[#081115] via-[#0e1d23] to-[#081115] text-white">
           <div className="glass-card glass-glow rounded-3xl p-8 max-w-md w-full text-center space-y-4">
@@ -125,8 +168,41 @@ export default function App() {
               </select>
             </div>
           </div>
+          {needsTrackInModal && (
+            <div>
+              <label className="block font-black text-emerald-400 mb-1">🎓 اختر تخصصك (يستمر معك في الفرقة الثالثة والرابعة)</label>
+              <select value={pickTrack} onChange={(e) => setPickTrack(e.target.value)} className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-emerald-500/40 font-bold">
+                <option value="accounting">تخصص محاسبة</option>
+                <option value="management">تخصص إدارة أعمال</option>
+              </select>
+            </div>
+          )}
           <button type="submit" className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-sm font-black">حفظ وعرض جدولي الخاص ✓</button>
         </form>
+      </Modal>
+
+
+      {/* Step 3(b): Global Trusted Device Approval Popup for Super Admin KH */}
+      <Modal open={Boolean(pendingAdminReq)} onClose={() => {}} title="🛡️ طلب دخول جديد لحساب الأدمن (KH)">
+        {pendingAdminReq && (
+          <div className="space-y-4 text-center text-xs">
+            <div className="text-4xl">📱</div>
+            <p className="font-bold text-slate-300 leading-relaxed">
+              هناك محاولة دخول الآن لحساب الأدمن الرئيسي <strong>KH</strong> من جهاز آخر بعد اجتياز كلمة المرور والرمز السداسي:
+            </p>
+            <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-500/40 font-black text-kh-gold">
+              {pendingAdminReq.device}
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button type="button" onClick={() => respondAdminReq('approved')} className="py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-black">
+                ✅ موافقة والسماح بالدخول
+              </button>
+              <button type="button" onClick={() => respondAdminReq('rejected')} className="py-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white font-black">
+                ⛔ رفض الطلب
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       <InstallPwaBar />

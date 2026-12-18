@@ -1,7 +1,7 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   loadLocalState, saveLocalState, loadSessionUserKey, saveSessionUserKey,
-  syncFromSupabase, pushStateToSupabase, pushNotificationToSupabase, pushAttemptToSupabase
+  syncFromSupabase, checkCloudRevAndSync, pushStateToSupabase, pushNotificationToSupabase, pushAttemptToSupabase, isCloudPushBusy, holdIncomingSync, setLiveBroadcastChannel, broadcastLiveSignal
 } from '../services/dataService';
 import { isSupabaseConfigured, supabase } from '../services/supabaseClient';
 import { uid } from '../utils/crypto';
@@ -9,50 +9,426 @@ import { isExamLiveBySchedule } from '../utils/formatters';
 
 const AppContext = createContext(null);
 
+const ALL_ABOVE_REGEX = /جميع\s*(ما\s*سبق|الإجابات|الاختيارات|العبارات|ما\s*ذكر)|كل\s*ما\s*سبق|لا\s*شيء\s*مما\s*سبق|غير\s*ذلك|أ\s*و\s*ب|أ\s*،\s*ب|كلا\s*من|all\s+of\s+the\s+above|none\s+of\s+the\s+above|both\s+a\s+and\s+b/i;
+
+export function hasAllAboveOption(options = []) {
+  return Array.isArray(options) && options.some((opt) => ALL_ABOVE_REGEX.test(String(opt || '')));
+}
+
+export function isTrueFalseQuestion(q) {
+  if (!q) return false;
+  if (q.type === 'tf') return true;
+  const opts = q.options || [];
+  if (opts.length !== 2) return false;
+  const joined = opts.map((o) => String(o || '').trim().toLowerCase()).join('|');
+  return /(صواب|صح|صحيح|true)/.test(joined) && /(خطأ|خطا|غلط|false)/.test(joined);
+}
+
+function fisherYates(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+export function prepareExamQuestions(rawQuestions = [], shuffle = true) {
+  const indexed = (rawQuestions || []).map((q, i) => ({
+    ...q,
+    origIdx: typeof q.origIdx === 'number' ? q.origIdx : i
+  }));
+  if (!shuffle) return indexed;
+
+  const shuffledQs = indexed.length > 1 ? fisherYates(indexed) : indexed;
+  return shuffledQs.map((q) => {
+    const opts = Array.isArray(q.options) ? q.options : [];
+    if (opts.length <= 2 || isTrueFalseQuestion(q) || hasAllAboveOption(opts)) {
+      return q;
+    }
+    const perm = fisherYates(opts.map((_, idx) => idx));
+    const newOptions = perm.map((oldIdx) => opts[oldIdx]);
+    const newCorrect = perm.indexOf(q.correct);
+    return {
+      ...q,
+      options: newOptions,
+      correct: newCorrect >= 0 ? newCorrect : q.correct
+    };
+  });
+}
+
+const NAV_KEY = 'kh_exam_pro_v3_nav';
+function loadNavState() {
+  try {
+    const raw = sessionStorage.getItem(NAV_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed.view === 'exam') parsed.view = parsed.activeSubjectId ? 'subject' : 'home';
+    return parsed;
+  } catch {
+    return {};
+  }
+}
+
 export function AppProvider({ children }) {
   const [state, setState] = useState(() => loadLocalState());
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
   const [currentUserKey, setCurrentUserKey] = useState(() => loadSessionUserKey());
-  const [view, setView] = useState('home'); // home | schedules | subject | lesson | exam | leaderboard | chat | profile | admin
-  const [activeSubjectId, setActiveSubjectId] = useState(null);
-  const [activeLessonId, setActiveLessonId] = useState(null);
+  const initialNav = useMemo(() => loadNavState(), []);
+  const [view, setView] = useState(() => initialNav.view || 'home');
+  const [activeSubjectId, setActiveSubjectId] = useState(() => initialNav.activeSubjectId || null);
+  const [activeLessonId, setActiveLessonId] = useState(() => initialNav.activeLessonId || null);
   const [activeExamSession, setActiveExamSession] = useState(null);
-  const [adminTab, setAdminTab] = useState('exams');
+  const [adminTab, setAdminTab] = useState(() => initialNav.adminTab || 'exams');
+  const [returnTarget, setReturnTarget] = useState(null); // e.g. { view: 'admin', adminTab: 'lessons' }
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem('kh_theme') !== 'light');
   const [notifOpen, setNotifOpen] = useState(false);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const userKeyRef = useRef(currentUserKey);
+  userKeyRef.current = currentUserKey;
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toast, setToast] = useState(null);
   const [cloudMode, setCloudMode] = useState(isSupabaseConfigured ? 'supabase' : 'local');
 
-  // Persist theme class on <html>
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(NAV_KEY, JSON.stringify({ view, adminTab, activeSubjectId, activeLessonId }));
+    } catch {}
+  }, [view, adminTab, activeSubjectId, activeLessonId]);
+
+  useEffect(() => { if (view === 'chat') setUnreadChatCount(0); }, [view]);
+
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
     localStorage.setItem('kh_theme', darkMode ? 'dark' : 'light');
   }, [darkMode]);
 
-  // Initial Supabase sync + Realtime listener if configured
+  const syncNow = useCallback(async (forceRefresh = true) => {
+    if (!isSupabaseConfigured || !supabase) return stateRef.current;
+    const { synced, state: next } = await syncFromSupabase(stateRef.current, forceRefresh);
+    if (synced) {
+      stateRef.current = next;
+      setState(next);
+      setCloudMode('supabase');
+    }
+    return next;
+  }, []);
+
+  // Initial Supabase sync + Realtime + smart rev polling (strictly respects push lock)
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
-    syncFromSupabase(state).then(({ synced, state: next }) => {
+    syncFromSupabase(stateRef.current, false).then(({ synced, state: next }) => {
       if (synced) {
+        stateRef.current = next;
         setState(next);
         setCloudMode('supabase');
       }
     });
     const channel = supabase
-      .channel('kh-exam-realtime')
+      .channel('kh-exam-live', { config: { broadcast: { self: false } } })
+      .on('broadcast', { event: 'state_rev' }, () => {
+        if (isCloudPushBusy()) return;
+        syncFromSupabase(stateRef.current, false).then(({ synced, state: next }) => {
+          if (synced) {
+            stateRef.current = next;
+            setState(next);
+          }
+        });
+      })
+      .on('broadcast', { event: 'chat_msg' }, ({ payload }) => {
+        if (!payload?.msg || !payload?.roomId || !payload?.key) return;
+        const { key, roomId, msg, thread } = payload;
+        const cur = stateRef.current;
+        const existing = cur.chat?.[key]?.[roomId] || [];
+        if (existing.some((m) => m.id === msg.id)) return;
+        const nextThreads = { ...(cur.chat?.dmThreads || {}) };
+        if (thread) nextThreads[roomId] = thread;
+        else if (key === 'dmMsgs' && nextThreads[roomId]) nextThreads[roomId] = { ...nextThreads[roomId], updatedAt: msg.createdAt };
+        const next = {
+          ...cur,
+          chat: {
+            ...(cur.chat || {}),
+            dmThreads: nextThreads,
+            [key]: { ...(cur.chat?.[key] || {}), [roomId]: [...existing, msg] }
+          }
+        };
+        holdIncomingSync(5500);
+        stateRef.current = next;
+        setState(next);
+        saveLocalState(next);
+        if (msg.senderKey !== userKeyRef.current && viewRef.current !== 'chat') {
+          setUnreadChatCount((c) => c + 1);
+          const locLabel = key === 'groupMsgs'
+            ? (payload.groupName || cur.chat?.groups?.[roomId]?.name || 'الجروب')
+            : 'الشات المباشر';
+          const toastMsg = key === 'groupMsgs'
+            ? `💬 ${msg.senderName} في جروب «${locLabel}»`
+            : `💬 رسالة جديدة من ${msg.senderName} (${locLabel})`;
+          setToast({ message: toastMsg, type: 'info', id: Date.now() });
+          setTimeout(() => setToast((t) => (t && t.message === toastMsg ? null : t)), 4000);
+        }
+      })
+      .on('broadcast', { event: 'notif' }, ({ payload }) => {
+        if (!payload?.id) return;
+        const cur = stateRef.current;
+        if ((cur.notifications || []).some((n) => n.id === payload.id)) return;
+        const next = { ...cur, notifications: [payload, ...(cur.notifications || [])].slice(0, 50) };
+        stateRef.current = next;
+        setState(next);
+        saveLocalState(next);
+      })
+      .on('broadcast', { event: 'chat_action' }, ({ payload }) => {
+        if (!payload?.type) return;
+        const cur = stateRef.current;
+        let next = cur;
+        if (payload.type === 'delete_msg') {
+          const { key, roomId, msgId } = payload;
+          next = {
+            ...cur,
+            chat: {
+              ...(cur.chat || {}),
+              [key]: { ...(cur.chat?.[key] || {}), [roomId]: (cur.chat?.[key]?.[roomId] || []).map((m) => (m.id === msgId ? { ...m, deleted: true } : m)) }
+            }
+          };
+        } else if (payload.type === 'lock_group') {
+          const { gid, locked } = payload;
+          if (cur.chat?.groups?.[gid]) {
+            next = { ...cur, chat: { ...cur.chat, groups: { ...cur.chat.groups, [gid]: { ...cur.chat.groups[gid], locked } } } };
+          }
+        } else if (payload.type === 'create_group' && payload.grp?.id) {
+          next = { ...cur, chat: { ...(cur.chat || {}), groups: { ...(cur.chat?.groups || {}), [payload.grp.id]: payload.grp } } };
+        } else if (payload.type === 'delete_group') {
+          const nextG = { ...(cur.chat?.groups || {}) };
+          const nextM = { ...(cur.chat?.groupMsgs || {}) };
+          delete nextG[payload.gid]; delete nextM[payload.gid];
+          next = { ...cur, chat: { ...cur.chat, groups: nextG, groupMsgs: nextM } };
+        } else if (payload.type === 'delete_dm' && payload.tid) {
+          const nextT = { ...(cur.chat?.dmThreads || {}) };
+          const nextM = { ...(cur.chat?.dmMsgs || {}) };
+          delete nextT[payload.tid]; delete nextM[payload.tid];
+          next = { ...cur, chat: { ...cur.chat, dmThreads: nextT, dmMsgs: nextM } };
+        }
+        holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'user_suspend' }, ({ payload }) => {
+        if (!payload?.userKey) return;
+        const cur = stateRef.current;
+        if (!cur.users?.[payload.userKey]) return;
+        const next = { ...cur, users: { ...cur.users, [payload.userKey]: { ...cur.users[payload.userKey], suspended: Boolean(payload.suspended) } } };
+        holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'chapter_cancel' }, ({ payload }) => {
+        if (!payload?.subId) return;
+        const cur = stateRef.current;
+        const next = {
+          ...cur,
+          subjects: (cur.subjects || []).map((s) => s.id === payload.subId ? {
+            ...s,
+            chapters: (s.chapters || []).map((c, i) => (i === payload.chIdx ? { ...c, canceled: Boolean(payload.canceled) } : c))
+          } : s)
+        };
+        holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'content_vis' }, ({ payload }) => {
+        if (!payload?.kind) return;
+        const cur = stateRef.current;
+        let next = cur;
+        if (payload.kind === 'exam') {
+          next = { ...cur, exams: (cur.exams || []).map((e) => (e.id === payload.id ? { ...e, published: Boolean(payload.published), publishAt: '', scheduledNotifSent: false } : e)) };
+        } else if (payload.kind === 'lesson') {
+          next = { ...cur, lessons: (cur.lessons || []).map((l) => (l.id === payload.id ? { ...l, published: Boolean(payload.published) } : l)) };
+        } else if (payload.kind === 'hide_all_term') {
+          next = {
+            ...cur,
+            exams: (cur.exams || []).map((e) => (e.termId === payload.termId ? { ...e, published: false, publishAt: '', scheduledNotifSent: false } : e)),
+            lessons: (cur.lessons || []).map((l) => (l.termId === payload.termId ? { ...l, published: false } : l))
+          };
+        }
+        holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'role_change' }, ({ payload }) => {
+        if (!payload?.userKey || !payload?.role) return;
+        const cur = stateRef.current;
+        if (!cur.users?.[payload.userKey]) return;
+        const next = {
+          ...cur,
+          users: {
+            ...cur.users,
+            [payload.userKey]: {
+              ...cur.users[payload.userKey],
+              role: payload.role,
+              permissions: payload.permissions || {},
+              allowedSubjects: payload.allowedSubjects || []
+            }
+          }
+        };
+        holdIncomingSync(5500);
+        stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'sched_del' }, ({ payload }) => {
+        if (!payload?.id) return;
+        const cur = stateRef.current;
+        const next = payload.kind === 'lec'
+          ? { ...cur, lecturesSchedule: (cur.lecturesSchedule || []).filter((x) => x.id !== payload.id) }
+          : { ...cur, examSchedules: (cur.examSchedules || []).filter((x) => x.id !== payload.id) };
+        holdIncomingSync(5500);
+        stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'term_change' }, ({ payload }) => {
+        if (!payload?.activeTermId) return;
+        const cur = stateRef.current;
+        const tid = payload.activeTermId;
+        const next = {
+          ...cur,
+          config: {
+            ...cur.config,
+            activeTermId: tid,
+            terms: (cur.config?.terms || []).map((t) => ({
+              ...t,
+              status: t.id === tid ? 'active' : (t.status === 'active' ? 'completed' : t.status)
+            }))
+          }
+        };
+        holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'clear_notifs' }, () => {
+        const cur = stateRef.current;
+        const next = { ...cur, notifications: [], readNotifs: {} };
+        holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'agenda_update' }, ({ payload }) => {
+        if (!payload?.termId) return;
+        const cur = stateRef.current;
+        const next = {
+          ...cur,
+          academicAgenda: { ...(cur.academicAgenda || {}), [payload.termId]: payload.agenda || {} }
+        };
+        holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'sched_upsert' }, ({ payload }) => {
+        if (!payload?.item?.id) return;
+        const cur = stateRef.current;
+        const listKey = payload.kind === 'lec' ? 'lecturesSchedule' : 'examSchedules';
+        const list = cur[listKey] || [];
+        const exists = list.some((x) => x.id === payload.item.id);
+        const nextList = exists ? list.map((x) => (x.id === payload.item.id ? payload.item : x)) : [...list, payload.item];
+        const next = { ...cur, [listKey]: nextList };
+        holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'config_patch' }, ({ payload }) => {
+        if (!payload) return;
+        const cur = stateRef.current;
+        const next = { ...cur, config: { ...(cur.config || {}), ...payload } };
+        holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'academic_patch' }, ({ payload }) => {
+        if (!payload?.type) return;
+        const cur = stateRef.current;
+        let next = cur;
+        if (payload.type === 'add_sub' && payload.sub) {
+          if (!(cur.subjects || []).some((s) => s.id === payload.sub.id)) {
+            next = { ...cur, subjects: [...(cur.subjects || []), payload.sub] };
+          }
+        } else if (payload.type === 'add_ch' && payload.subId && payload.ch) {
+          next = {
+            ...cur,
+            subjects: (cur.subjects || []).map((s) => s.id === payload.subId ? {
+              ...s,
+              chapters: (s.chapters || []).some((c) => c.id === payload.ch.id) ? s.chapters : [...(s.chapters || []), payload.ch]
+            } : s)
+          };
+        }
+        holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'content_crud' }, ({ payload }) => {
+        if (!payload?.action) return;
+        const cur = stateRef.current;
+        let next = cur;
+        if (payload.action === 'upsert_lesson' && payload.item?.id) {
+          const list = cur.lessons || [];
+          const ex = list.some((x) => x.id === payload.item.id);
+          next = { ...cur, lessons: ex ? list.map((x) => (x.id === payload.item.id ? payload.item : x)) : [payload.item, ...list] };
+        } else if (payload.action === 'del_lesson' && payload.id) {
+          next = { ...cur, lessons: (cur.lessons || []).filter((x) => x.id !== payload.id) };
+        } else if (payload.action === 'upsert_exam' && payload.item?.id) {
+          const list = cur.exams || [];
+          const ex = list.some((x) => x.id === payload.item.id);
+          next = { ...cur, exams: ex ? list.map((x) => (x.id === payload.item.id ? payload.item : x)) : [payload.item, ...list] };
+        } else if (payload.action === 'del_exam' && payload.id) {
+          next = { ...cur, exams: (cur.exams || []).filter((x) => x.id !== payload.id) };
+        } else if (payload.action === 'del_sub' && payload.id) {
+          next = { ...cur, subjects: (cur.subjects || []).filter((s) => s.id !== payload.id) };
+        } else if (payload.action === 'del_ch' && payload.subId) {
+          next = {
+            ...cur,
+            subjects: (cur.subjects || []).map((s) => s.id === payload.subId ? { ...s, chapters: (s.chapters || []).filter((_, i) => i !== payload.chIdx) } : s)
+          };
+        }
+        holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'user_del' }, ({ payload }) => {
+        if (!payload?.userKey) return;
+        const cur = stateRef.current;
+        const nextU = { ...(cur.users || {}) };
+        delete nextU[payload.userKey];
+        const next = { ...cur, users: nextU };
+        holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'daily_plan' }, ({ payload }) => {
+        if (!payload?.plan?.id) return;
+        const cur = stateRef.current;
+        if ((cur.dailyStudyPlans || []).some((p) => p.id === payload.plan.id)) return;
+        const next = { ...cur, dailyStudyPlans: [payload.plan, ...(cur.dailyStudyPlans || [])] };
+        holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'app_state' }, () => {
-        syncFromSupabase(loadLocalState()).then(({ synced, state: next }) => synced && setState(next));
+        if (isCloudPushBusy()) return;
+        checkCloudRevAndSync(stateRef.current).then(({ synced, state: next }) => {
+          if (synced) {
+            stateRef.current = next;
+            setState(next);
+          }
+        });
       })
       .subscribe();
+    setLiveBroadcastChannel(channel);
     let lastFocusSync = 0;
-    const onFocus = () => {
-      if (Date.now() - lastFocusSync < 15000) return;
+    const triggerSmartSync = () => {
+      if (isCloudPushBusy() || Date.now() - lastFocusSync < 4000) return;
       lastFocusSync = Date.now();
-      syncFromSupabase(loadLocalState()).then(({ synced, state: next }) => synced && setState(next));
+      checkCloudRevAndSync(stateRef.current).then(({ synced, state: next }) => {
+        if (synced) {
+          stateRef.current = next;
+          setState(next);
+        }
+      });
     };
-    window.addEventListener('focus', onFocus);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') triggerSmartSync();
+    };
+    window.addEventListener('focus', triggerSmartSync);
+    window.addEventListener('online', triggerSmartSync);
+    document.addEventListener('visibilitychange', onVisibility);
+    const pollTimer = setInterval(() => {
+      if (document.visibilityState === 'visible' && !isCloudPushBusy()) {
+        checkCloudRevAndSync(stateRef.current).then(({ synced, state: next }) => {
+          if (synced) {
+            stateRef.current = next;
+            setState(next);
+          }
+        });
+      }
+    }, 5000);
     return () => {
-      window.removeEventListener('focus', onFocus);
+      clearInterval(pollTimer);
+      window.removeEventListener('focus', triggerSmartSync);
+      window.removeEventListener('online', triggerSmartSync);
+      document.removeEventListener('visibilitychange', onVisibility);
+      setLiveBroadcastChannel(null);
       supabase.removeChannel(channel);
     };
   }, []);
@@ -62,20 +438,67 @@ export function AppProvider({ children }) {
     setTimeout(() => setToast((cur) => (cur && cur.message === message ? null : cur)), 3400);
   }, []);
 
-  const updateState = useCallback((updater) => {
-    setState((prev) => {
-      const next = typeof updater === 'function' ? updater(prev) : updater;
-      saveLocalState(next);
-      pushStateToSupabase(next);
-      return next;
-    });
+  /**
+   * Synchronous local update + returns a Promise that resolves once Supabase confirms the write.
+   * Callers can `await updateState(...)` whenever they want to confirm cloud persistence first!
+   */
+  const updateState = useCallback((updater, options = {}) => {
+    const immediate = Boolean(options?.immediate);
+    const prev = stateRef.current;
+    const next = typeof updater === 'function' ? updater(prev) : updater;
+    stateRef.current = next;
+    setState(next);
+    saveLocalState(next);
+    return pushStateToSupabase(next, immediate);
   }, []);
+
+  // Automatic Scheduled-Exam Publisher + One-Time Student Notification (Fix #12)
+  useEffect(() => {
+    const checkDueScheduledExams = () => {
+      if (isCloudPushBusy()) return;
+      const cur = stateRef.current;
+      const now = Date.now();
+      const dueExams = (cur.exams || []).filter(
+        (ex) => !ex.published && ex.publishAt && !ex.scheduledNotifSent && new Date(ex.publishAt).getTime() <= now
+      );
+      if (!dueExams.length) return;
+      const dueIds = new Set(dueExams.map((e) => e.id));
+      const newNotifs = dueExams.map((ex) => {
+        const subName = (cur.subjects || []).find((s) => s.id === ex.subjectId)?.name || '';
+        return {
+          id: uid('notif'),
+          title: `📝 امتحان مجدول الآن — ${subName}`,
+          message: `تم نشر امتحان «${ex.title}» تلقائياً في موعده — اضغط للبدء الآن!`,
+          examId: ex.id,
+          lessonId: '',
+          targetUserKey: '',
+          createdAt: new Date().toISOString()
+        };
+      });
+      updateState((prev) => ({
+        ...prev,
+        exams: (prev.exams || []).map((ex) => (dueIds.has(ex.id) ? { ...ex, published: true, scheduledNotifSent: true } : ex)),
+        notifications: [...newNotifs, ...(prev.notifications || [])].slice(0, 50)
+      }), { immediate: true });
+      newNotifs.forEach((n) => pushNotificationToSupabase(n));
+    };
+    checkDueScheduledExams();
+    const t = setInterval(checkDueScheduledExams, 15000);
+    return () => clearInterval(t);
+  }, [updateState]);
 
   const currentUser = currentUserKey ? state.users[currentUserKey] || null : null;
   const isSuperAdmin = currentUser?.role === 'super_admin';
   const isAdmin = currentUser?.role === 'super_admin' || currentUser?.role === 'sub_admin';
 
-  // Active Term Isolation (V2.11): Students & Admin working views strictly scope to active term
+  // Immediately kick demoted Sub-Admins out of Admin Dashboard back to Student Home
+  useEffect(() => {
+    if (view === 'admin' && currentUser && !isAdmin) {
+      setView('home');
+      showToast('تم تحديث صلاحيات حسابك إلى حساب طالب — تم تحويلك للرئيسية', 'info');
+    }
+  }, [view, currentUser, isAdmin, showToast]);
+
   const activeTerm = useMemo(() => {
     return state.config.terms.find((t) => t.id === state.config.activeTermId) || state.config.terms[0];
   }, [state.config.terms, state.config.activeTermId]);
@@ -90,18 +513,20 @@ export function AppProvider({ children }) {
 
   const activeTermSubjectIds = useMemo(() => new Set(activeTermSubjects.map((s) => s.id)), [activeTermSubjects]);
 
-  const login = useCallback((userKey) => {
+  const login = useCallback((userKey, usersOverride = null) => {
     setCurrentUserKey(userKey);
     saveSessionUserKey(userKey);
-    const u = state.users[userKey];
+    const u = (usersOverride || stateRef.current.users)?.[userKey];
     setView(u && (u.role === 'super_admin' || u.role === 'sub_admin') ? 'admin' : 'home');
-  }, [state.users]);
+  }, []);
 
   const logout = useCallback(() => {
     setCurrentUserKey(null);
     saveSessionUserKey(null);
+    try { sessionStorage.removeItem(NAV_KEY); } catch {}
     setView('home');
     setActiveExamSession(null);
+    setReturnTarget(null);
   }, []);
 
   const addNotification = useCallback(({ title, message, examId = '', lessonId = '', targetUserKey = '' }) => {
@@ -109,7 +534,8 @@ export function AppProvider({ children }) {
     updateState((prev) => ({
       ...prev,
       notifications: [notif, ...(prev.notifications || [])].slice(0, 50)
-    }));
+    }), { immediate: true });
+    broadcastLiveSignal('notif', notif);
     pushNotificationToSupabase(notif);
   }, [updateState]);
 
@@ -136,7 +562,7 @@ export function AppProvider({ children }) {
       const userProg = { ...(prev.lessonProgress?.[currentUserKey] || {}) };
       userProg[lessonId] = { completed: true, lastPage, completedAt: new Date().toISOString() };
       return { ...prev, lessonProgress: { ...prev.lessonProgress, [currentUserKey]: userProg } };
-    });
+    }, { immediate: true });
     showToast('أحسنت! تم إتمام دراسة الفصل وفتح الامتحانات المرتبطة به 🎉', 'success');
   }, [currentUserKey, updateState, showToast]);
 
@@ -145,6 +571,7 @@ export function AppProvider({ children }) {
     updateState((prev) => {
       const userProg = { ...(prev.lessonProgress?.[currentUserKey] || {}) };
       const cur = userProg[lessonId] || { completed: false };
+      if (cur.lastPage === page) return prev;
       userProg[lessonId] = { ...cur, lastPage: page };
       return { ...prev, lessonProgress: { ...prev.lessonProgress, [currentUserKey]: userProg } };
     });
@@ -168,7 +595,7 @@ export function AppProvider({ children }) {
         mistakes: nextMistakes,
         drafts: nextDrafts
       };
-    });
+    }, { immediate: true });
     pushAttemptToSupabase(att);
   }, [updateState]);
 
@@ -194,35 +621,57 @@ export function AppProvider({ children }) {
   }, [currentUserKey, visibleNotifications, updateState]);
 
   const openSubject = useCallback((subId) => {
+    setReturnTarget(null);
     setActiveSubjectId(subId);
     setView('subject');
     setSidebarOpen(false);
   }, []);
 
-  const openLesson = useCallback((lesId) => {
+  const openLesson = useCallback((lesId, fromAdminTab = null) => {
+    setReturnTarget(fromAdminTab ? { view: 'admin', adminTab: fromAdminTab } : null);
     setActiveLessonId(lesId);
     setView('lesson');
     setSidebarOpen(false);
   }, []);
 
-  const startExam = useCallback((exam, mode = 'exam', customQuestions = null) => {
-    const questions = customQuestions || exam.questions || [];
-    setActiveExamSession({ exam, mode, questions, startedAt: Date.now() });
+  const startExam = useCallback((exam, mode = 'exam', customQuestions = null, shuffle = true, fromAdminTab = null) => {
+    setReturnTarget(fromAdminTab ? { view: 'admin', adminTab: fromAdminTab } : null);
+    const draftKey = currentUserKey ? `${currentUserKey}__${exam.id}` : '';
+    const savedDraft = draftKey ? stateRef.current.drafts?.[draftKey] : null;
+    const raw = customQuestions || exam.questions || [];
+    const questions = (!customQuestions && savedDraft?.shuffledQuestions?.length === raw.length)
+      ? savedDraft.shuffledQuestions
+      : prepareExamQuestions(raw, shuffle);
+    setActiveExamSession({ exam, mode, questions, shuffled: Boolean(shuffle), startedAt: Date.now() });
     setView('exam');
     setSidebarOpen(false);
-  }, []);
+  }, [currentUserKey]);
+
+  const goBackFromPreview = useCallback((fallbackSubjectId) => {
+    if (returnTarget?.view === 'admin') {
+      const tab = returnTarget.adminTab || 'exams';
+      setReturnTarget(null);
+      setActiveExamSession(null);
+      setAdminTab(tab);
+      setView('admin');
+      return;
+    }
+    setActiveExamSession(null);
+    if (fallbackSubjectId) openSubject(fallbackSubjectId);
+    else setView('home');
+  }, [returnTarget, openSubject]);
 
   const value = {
-    state, updateState, currentUserKey, currentUser, isSuperAdmin, isAdmin,
+    state, updateState, syncNow, currentUserKey, currentUser, isSuperAdmin, isAdmin,
     activeTerm, activeTermSubjects, activeTermSubjectIds,
     view, setView, activeSubjectId, setActiveSubjectId, activeLessonId, setActiveLessonId,
-    activeExamSession, setActiveExamSession, adminTab, setAdminTab,
+    activeExamSession, setActiveExamSession, adminTab, setAdminTab, returnTarget, goBackFromPreview,
     darkMode, setDarkMode, notifOpen, setNotifOpen, sidebarOpen, setSidebarOpen,
     toast, showToast, cloudMode,
     login, logout, addNotification,
     isLessonCompleted, isExamUnlockedByLesson, isExamVisibleToStudent,
     markLessonCompleted, saveLessonLastPage, recordExamAttempt,
-    visibleNotifications, unreadNotifCount, markAllNotifsRead,
+    visibleNotifications, unreadNotifCount, unreadChatCount, markAllNotifsRead,
     openSubject, openLesson, startExam
   };
 

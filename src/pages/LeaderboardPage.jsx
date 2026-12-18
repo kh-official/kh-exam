@@ -1,8 +1,15 @@
 import React, { useState, useMemo } from 'react';
-import { Trophy } from 'lucide-react';
+import { Trophy, Flame } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { computeFirstAttemptLeaderboard } from '../utils/grading';
 import { maskFirstNameOnly } from '../utils/formatters';
+
+function getRankBadge(avgPct, examsCount) {
+  if (avgPct >= 90 && examsCount >= 2) return { title: '👑 أسطورة الدفعة', cls: 'bg-amber-500/20 text-kh-gold border border-amber-400/40' };
+  if (avgPct >= 85) return { title: '🌟 متفوق امتياز', cls: 'bg-emerald-500/20 text-emerald-400 border border-emerald-400/40' };
+  if (avgPct >= 75) return { title: '🔥 متميز جداً', cls: 'bg-sky-500/20 text-sky-300 border border-sky-400/40' };
+  return { title: '📚 مجتهد', cls: 'bg-slate-200 dark:bg-[#192d35] text-slate-300' };
+}
 
 export default function LeaderboardPage() {
   const { state, activeTermSubjects, activeTermSubjectIds, currentUserKey, isAdmin } = useApp();
@@ -17,8 +24,46 @@ export default function LeaderboardPage() {
     });
   }, [state.attempts, state.users, activeTermSubjectIds, subFilter]);
 
-  const top10 = rows.slice(0, 10);
+  const selSub = activeTermSubjects.find((s) => s.id === subFilter);
+  const top1 = rows[0] || null;
+  const top2 = rows[1] || null;
+  const top3 = rows[2] || null;
+  const restTop10 = rows.slice(3, 10);
   const myEntry = rows.find((r) => r.userKey === currentUserKey);
+  const aheadEntry = myEntry && myEntry.rank > 1 ? rows[myEntry.rank - 2] : null;
+  const ptsToAhead = aheadEntry ? Math.max(1, aheadEntry.points - myEntry.points + 1) : 0;
+
+  const displayFor = (item) => (item.userKey === currentUserKey || isAdmin ? item.fullName : maskFirstNameOnly(item.fullName));
+
+  const renderPodiumCard = (item, place) => {
+    if (!item) return null;
+    const badge = getRankBadge(item.avgPct, item.examsCount);
+    const isMe = item.userKey === currentUserKey;
+    const cfg = place === 1
+      ? { medal: '🥇', lbl: 'المركز الأول', cls: 'order-1 sm:order-2 border-amber-400/70 bg-gradient-to-b from-amber-500/20 to-[#0f1d23]/90 sm:-mt-5 sm:scale-105 shadow-xl shadow-amber-500/15 py-6', ptsCls: 'text-3xl text-kh-gold' }
+      : place === 2
+      ? { medal: '🥈', lbl: 'المركز الثاني', cls: 'order-2 sm:order-1 border-slate-300/50 bg-gradient-to-b from-slate-300/15 to-[#0f1d23]/80 py-5', ptsCls: 'text-2xl text-kh-accent' }
+      : { medal: '🥉', lbl: 'المركز الثالث', cls: 'order-3 border-orange-400/50 bg-gradient-to-b from-orange-500/15 to-[#0f1d23]/80 py-5', ptsCls: 'text-2xl text-orange-300' };
+
+    return (
+      <div key={item.userKey} className={`glass-card rounded-3xl px-4 border-2 ${cfg.cls} text-center space-y-1.5`}>
+        <div className={place === 1 ? 'text-5xl' : 'text-4xl'}>{cfg.medal}</div>
+        <div className={`text-xs font-black ${place === 1 ? 'text-kh-gold' : 'text-slate-300'}`}>{cfg.lbl}</div>
+        <div className="font-black text-sm sm:text-base truncate flex items-center justify-center gap-1.5">
+          <span className="truncate">{displayFor(item)}</span>
+          {isMe && <span className="text-[10px] px-1.5 py-0.5 rounded bg-kh-accent text-[#0c171b]">أنت</span>}
+        </div>
+        {isAdmin && item.studentId && (
+          <div className="text-[10px] font-latin text-slate-400">@{item.username} • {item.studentId}</div>
+        )}
+        <div className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-black ${badge.cls}`}>{badge.title}</div>
+        <div className={`font-black font-latin ${cfg.ptsCls} pt-1`}>
+          {item.points} <span className="text-xs font-bold text-slate-300">نقطة</span>
+        </div>
+        <div className="text-[11px] font-bold text-slate-400">{item.examsCount} امتحانات • متوسط {item.avgPct}%</div>
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-6 animate-fade">
@@ -29,7 +74,9 @@ export default function LeaderboardPage() {
               <Trophy className="w-6 h-6 text-kh-gold" />
               <span>لوحة المراكز والنقاط (Top 10)</span>
             </h1>
-            <p className="text-xs text-slate-400 font-bold mt-1">أوائل الدفعة للترم النشط فقط — مع حماية خصوصية الأسماء</p>
+            <p className="text-xs text-slate-400 font-bold mt-1">
+              {selSub ? `أفضل 10 طلاب في مادة: ${selSub.name}` : 'اختر المادة لعرض أوائل كل مادة أو تصفح الترتيب العام للدفعة'}
+            </p>
           </div>
           <span className="px-3 py-1 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-extrabold">
             المتنافسون: <strong className="text-kh-accent font-latin">{rows.length}</strong>
@@ -38,7 +85,7 @@ export default function LeaderboardPage() {
 
         <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/30 text-amber-300 text-xs font-bold">
           <span>⚖️</span>
-          <span>قانون العدالة في الترتيب: يتم احتساب <strong>المحاولة الأولى فقط</strong> لكل امتحان في النقاط والمراكز (الإعادات للتدريب لا تغير الترتيب).</span>
+          <span>قانون العدالة في الترتيب: يتم احتساب <strong>المحاولة الأولى فقط</strong> لكل امتحان في النقاط والمراكز (ويمكنك إعادة الامتحان للتدريب دون التأثير على ترتيبك).</span>
         </div>
 
         <div className="flex flex-wrap gap-2">
@@ -53,44 +100,67 @@ export default function LeaderboardPage() {
         </div>
       </div>
 
-      {!top10.length ? (
+      {!rows.length ? (
         <div className="glass-card rounded-3xl p-12 text-center space-y-2">
           <div className="text-4xl">🏆</div>
-          <div className="font-black text-base">لا توجد نقاط مسجلة بعد</div>
-          <p className="text-xs text-slate-400 font-bold">بمجرد حل أول امتحان منشور، ستظهر المراكز هنا تلقائياً.</p>
+          <div className="font-black text-base">لا توجد نقاط مسجلة {selSub ? `في مادة «${selSub.name}»` : ''} بعد</div>
+          <p className="text-xs text-slate-400 font-bold">بمجرد حل أول امتحان منشور، ستظهر منصة التتويج والمراكز هنا تلقائياً.</p>
         </div>
       ) : (
-        <div className="space-y-2.5">
-          {top10.map((item) => {
-            const isMe = item.userKey === currentUserKey;
-            const medal = item.rank === 1 ? '🥇' : item.rank === 2 ? '🥈' : item.rank === 3 ? '🥉' : `#${item.rank}`;
-            return (
-              <div key={item.userKey} className={`glass-card rounded-2xl p-4 flex items-center justify-between gap-3 ${isMe ? 'border-2 border-kh-accent bg-kh-accent/5' : ''}`}>
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 text-center font-black text-lg shrink-0">{medal}</div>
-                  <div className="min-w-0">
-                    <div className="font-black text-sm truncate flex items-center gap-1.5">
-                      <span>{isMe || isAdmin ? item.fullName : maskFirstNameOnly(item.fullName)}</span>
-                      {isMe && <span className="px-1.5 py-0.5 rounded bg-kh-accent text-[#0c171b] text-[10px]">أنت</span>}
-                    </div>
-                    <div className="text-[11px] font-bold text-slate-400">{item.examsCount} امتحانات • متوسط {item.avgPct}%</div>
-                  </div>
-                </div>
-                <div className="text-left shrink-0">
-                  <div className="font-black font-latin text-lg text-kh-gold">{item.points}</div>
-                  <div className="text-[10px] font-bold text-slate-400">نقطة</div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+        <>
+          {/* Olympic Top 3 Podium (#2 | #1 Elevated Gold Center | #3) */}
+          <div className="pt-3 grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+            {renderPodiumCard(top2, 2)}
+            {renderPodiumCard(top1, 1)}
+            {renderPodiumCard(top3, 3)}
+          </div>
 
-      {myEntry && myEntry.rank > 10 && (
-        <div className="glass-card rounded-2xl p-4 border border-kh-accent/40 flex items-center justify-between">
-          <div className="font-black text-sm">ترتيبك الحالي: <span className="text-kh-accent">#{myEntry.rank}</span></div>
-          <div className="font-black font-latin text-kh-gold">{myEntry.points} نقطة</div>
-        </div>
+          {/* Personal Motivation Bar */}
+          {myEntry && (
+            <div className="glass-card rounded-2xl p-4 border border-kh-accent/40 flex flex-wrap items-center justify-between gap-2 text-xs font-black">
+              <div className="flex items-center gap-2">
+                <Flame className="w-4 h-4 text-kh-gold" />
+                <span>ترتيبك الحالي: <strong className="text-kh-accent text-sm">#{myEntry.rank}</strong> ({myEntry.points} نقطة)</span>
+              </div>
+              {aheadEntry ? (
+                <span className="text-kh-gold">⚡ يتبقى لك {ptsToAhead} نقطة فقط لتتقدم إلى المركز #{myEntry.rank - 1}!</span>
+              ) : (
+                <span className="text-emerald-400">👑 أنت متصدر المركز الأول — حافظ على القمة!</span>
+              )}
+            </div>
+          )}
+
+          {/* Ranks #4 to #10 */}
+          {restTop10.length > 0 && (
+            <div className="space-y-2">
+              {restTop10.map((item) => {
+                const isMe = item.userKey === currentUserKey;
+                const badge = getRankBadge(item.avgPct, item.examsCount);
+                return (
+                  <div key={item.userKey} className={`glass-card rounded-2xl p-4 flex items-center justify-between gap-3 ${isMe ? 'border-2 border-kh-accent bg-kh-accent/5' : ''}`}>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] flex items-center justify-center font-black font-latin text-sm shrink-0">
+                        #{item.rank}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-black text-sm truncate flex items-center gap-1.5">
+                          <span>{displayFor(item)}</span>
+                          {isMe && <span className="px-1.5 py-0.5 rounded bg-kh-accent text-[#0c171b] text-[10px]">أنت</span>}
+                          <span className={`hidden sm:inline-block px-2 py-0.5 rounded-full text-[10px] font-black ${badge.cls}`}>{badge.title}</span>
+                        </div>
+                        <div className="text-[11px] font-bold text-slate-400">{item.examsCount} امتحانات • متوسط {item.avgPct}%</div>
+                      </div>
+                    </div>
+                    <div className="text-left shrink-0">
+                      <div className="font-black font-latin text-lg text-kh-gold">{item.points}</div>
+                      <div className="text-[10px] font-bold text-slate-400">نقطة</div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
     </div>
   );

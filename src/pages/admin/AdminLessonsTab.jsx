@@ -1,3 +1,4 @@
+import { broadcastLiveSignal } from '../../services/dataService';
 import React, { useState } from 'react';
 import { Plus, Trash2, Eye, FolderOpen, FileUp, Pencil } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
@@ -5,14 +6,16 @@ import Modal from '../../components/common/Modal';
 import { uid } from '../../utils/crypto';
 
 export default function AdminLessonsTab() {
-  const { state, updateState, activeTerm, activeTermSubjects, addNotification, showToast, openLesson } = useApp();
+  const { state, updateState, currentUser, currentUserKey, isSuperAdmin, activeTerm, activeTermSubjects, addNotification, showToast, openLesson } = useApp();
+  const allowedSubIds = !isSuperAdmin && (currentUser?.allowedSubjects || []).length > 0 ? new Set(currentUser.allowedSubjects) : null;
+  const scopedSubjects = allowedSubIds ? activeTermSubjects.filter((s) => allowedSubIds.has(s.id)) : activeTermSubjects;
   const [selectedSubId, setSelectedSubId] = useState(null);
   const [chapFilter, setChapFilter] = useState('all');
   const [showAdd, setShowAdd] = useState(false);
   const [editingId, setEditingId] = useState(null);
 
-  const [fSub, setFSub] = useState(activeTermSubjects[0]?.id || '');
-  const [fChap, setFChap] = useState(activeTermSubjects[0]?.chapters?.[0]?.id || '');
+  const [fSub, setFSub] = useState(scopedSubjects[0]?.id || '');
+  const [fChap, setFChap] = useState(scopedSubjects[0]?.chapters?.[0]?.id || '');
   const [fTitle, setFTitle] = useState('');
   const [fPdfUrl, setFPdfUrl] = useState('');
   const [fPdfLabel, setFPdfLabel] = useState('');
@@ -23,7 +26,7 @@ export default function AdminLessonsTab() {
   const [fPublished, setFPublished] = useState(true);
 
   const [ghOpen, setGhOpen] = useState(false);
-  const [ghPath, setGhPath] = useState('pdfs');
+  const [ghPath, setGhPath] = useState('public/pdfs');
   const [ghItems, setGhItems] = useState([]);
   const [ghLoading, setGhLoading] = useState(false);
 
@@ -47,11 +50,15 @@ export default function AdminLessonsTab() {
     setEditingId(null); setFTitle(''); setFPdfUrl(''); setFPdfLabel(''); setFText(''); setFLinkedIds([]); setFRequireGate(false); setShowAdd(false);
   };
 
-  const browseGithubPdfs = async (path = 'pdfs') => {
+  const browseGithubPdfs = async (path = 'public/pdfs') => {
     setGhOpen(true); setGhPath(path); setGhLoading(true);
     try {
       const repo = state.config.githubRepo || 'kh-official/kh-exam';
-      const res = await fetch(`https://api.github.com/repos/${repo}/contents/${path}`, { cache: 'no-store' });
+      let res = await fetch(`https://api.github.com/repos/${repo}/contents/${path}`, { cache: 'no-store' });
+      if (!res.ok && path === 'public/pdfs') {
+        res = await fetch(`https://api.github.com/repos/${repo}/contents/pdfs`, { cache: 'no-store' });
+        if (res.ok) setGhPath('pdfs');
+      }
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
       setGhItems(Array.isArray(data) ? data.filter((x) => x.type === 'dir' || /\.pdf$/i.test(x.name)) : []);
@@ -64,7 +71,7 @@ export default function AdminLessonsTab() {
   const handleDirectPdfUpload = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 1.5 * 1024 * 1024) return showToast('حجم الملف أكبر من 1.5 MB — ارفعه في مجلد public/pdfs/ واختره من زر GitHub', 'warning');
+    if (file.size > 2.5 * 1024 * 1024) return showToast('حجم الملف أكبر من 2.5 MB — ارفعه في مجلد public/pdfs/ واختره من زر GitHub', 'warning');
     const reader = new FileReader();
     reader.onload = () => {
       setFPdfUrl(String(reader.result || ''));
@@ -76,6 +83,10 @@ export default function AdminLessonsTab() {
   const handleSaveLesson = (e) => {
     e.preventDefault();
     if (!fTitle.trim() || (!fPdfUrl.trim() && !fText.trim())) return showToast('أدخل العنوان وملف PDF أو الشرح النصي', 'warning');
+    const dupLesson = (state.lessons || []).some(
+      (l) => l.subjectId === fSub && (l.title || '').trim().toLowerCase() === fTitle.trim().toLowerCase() && l.id !== editingId
+    );
+    if (dupLesson) return showToast('⛔ يوجد شرح بنفس هذا الاسم في هذه المادة بالفعل — عدّل الاسم ولو بحرف واحد', 'error');
     if (editingId) {
       updateState((prev) => ({
         ...prev,
@@ -83,16 +94,19 @@ export default function AdminLessonsTab() {
           ...l, subjectId: fSub, chapterId: fChap, title: fTitle.trim(), pdfUrl: fPdfUrl.trim(),
           contentText: fText.trim(), linkedExamIds: fLinkedIds, requireGate: fRequireGate && fLinkedIds.length > 0, published: fPublished, updatedAt: new Date().toISOString()
         } : l)
-      }));
-      showToast('تم حفظ تعديلات الشرح بنجاح ✓', 'success');
+      }), { immediate: true });
+      const updatedLes = { ...(state.lessons.find((x) => x.id === editingId) || {}), subjectId: fSub, chapterId: fChap, title: fTitle.trim(), pdfUrl: fPdfUrl.trim(), contentText: fText.trim(), linkedExamIds: fLinkedIds, requireGate: fRequireGate && fLinkedIds.length > 0, published: fPublished, updatedAt: new Date().toISOString() };
+      if ((updatedLes.pdfUrl || '').length < 150000) broadcastLiveSignal('content_crud', { action: 'upsert_lesson', item: updatedLes });
+      showToast('تم حفظ تعديلات الشرح ومزامنتها فوراً ✓', 'success');
     } else {
       const newLes = {
         id: uid('les'), termId: activeTerm.id, subjectId: fSub, chapterId: fChap,
         title: fTitle.trim(), pdfUrl: fPdfUrl.trim(), contentText: fText.trim(),
         linkedExamIds: fLinkedIds, requireGate: fRequireGate && fLinkedIds.length > 0,
-        published: fPublished, createdBy: 'kh', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+        published: fPublished, createdBy: currentUserKey || 'kh', createdByName: currentUser?.fullName || 'الإدارة الرئيسية KH', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
       };
-      updateState((prev) => ({ ...prev, lessons: [newLes, ...(prev.lessons || [])] }));
+      updateState((prev) => ({ ...prev, lessons: [newLes, ...(prev.lessons || [])] }), { immediate: true });
+      if ((newLes.pdfUrl || '').length < 150000) broadcastLiveSignal('content_crud', { action: 'upsert_lesson', item: newLes });
       if (fPublished) {
         const sName = state.subjects.find((s) => s.id === fSub)?.name || '';
         addNotification({ title: `📚 شرح جديد — ${sName}`, message: `تم نشر شرح «${newLes.title}» — اضغط للقراءة الآن!`, lessonId: newLes.id });
@@ -104,7 +118,8 @@ export default function AdminLessonsTab() {
 
   const togglePublish = (l) => {
     const nextPub = !l.published;
-    updateState((prev) => ({ ...prev, lessons: prev.lessons.map((x) => (x.id === l.id ? { ...x, published: nextPub, updatedAt: new Date().toISOString() } : x)) }));
+    updateState((prev) => ({ ...prev, lessons: prev.lessons.map((x) => (x.id === l.id ? { ...x, published: nextPub, updatedAt: new Date().toISOString() } : x)) }), { immediate: true });
+    broadcastLiveSignal('content_vis', { kind: 'lesson', id: l.id, published: nextPub });
     if (nextPub) {
       const sName = state.subjects.find((s) => s.id === l.subjectId)?.name || '';
       addNotification({ title: `📚 شرح جديد — ${sName}`, message: `تم نشر شرح «${l.title}» — اضغط للقراءة الآن!`, lessonId: l.id });
@@ -112,7 +127,7 @@ export default function AdminLessonsTab() {
     }
   };
 
-  const formSubObj = activeTermSubjects.find((s) => s.id === fSub);
+  const formSubObj = scopedSubjects.find((s) => s.id === fSub);
   const allSubExams = (state.exams || []).filter((e) => e.subjectId === fSub);
   const cascadedExams = (!fChap || showAllSubExams) ? allSubExams : allSubExams.filter((e) => (e.chapters || []).includes(fChap));
 
@@ -129,22 +144,28 @@ export default function AdminLessonsTab() {
         <form onSubmit={handleSaveLesson} className="glass-card rounded-2xl p-5 space-y-3 border border-kh-accent/40">
           <div className="font-black text-xs text-kh-accent">{editingId ? '✏️ تعديل شرح موجود' : '+ إضافة شرح / PDF جديد'}</div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <select value={fSub} onChange={(e) => { const ns = activeTermSubjects.find((s) => s.id === e.target.value); setFSub(e.target.value); setFChap(ns?.chapters?.[0]?.id || ''); setFLinkedIds([]); }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold">
-              {activeTermSubjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            <select value={fSub} onChange={(e) => { const ns = scopedSubjects.find((s) => s.id === e.target.value); setFSub(e.target.value); setFChap(ns?.chapters?.[0]?.id || ''); setFLinkedIds([]); }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold">
+              {scopedSubjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
             <select value={fChap} onChange={(e) => { setFChap(e.target.value); setFLinkedIds([]); }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold">
               <option value="">— عام للمادة —</option>
               {(formSubObj?.chapters || []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
-          <input value={fTitle} onChange={(e) => setFTitle(e.target.value)} required placeholder="عنوان الشرح" className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+          <div className="space-y-1">
+            <input value={fTitle} onChange={(e) => setFTitle(e.target.value)} required placeholder="عنوان الشرح (غير مكرر في المادة)" className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+            {fTitle.trim().length > 0 && (() => {
+              const dup = (state.lessons || []).some((x) => x.subjectId === fSub && (x.title || '').trim().toLowerCase() === fTitle.trim().toLowerCase() && x.id !== editingId);
+              return <div className={`text-[10px] font-black ${dup ? 'text-rose-400' : 'text-emerald-400'}`}>{dup ? '⛔ هذا الاسم مستخدم لشرح آخر في نفس المادة من قبل — اختر اسماً مختلفاً' : '✓ اسم الشرح متاح'}</div>;
+            })()}
+          </div>
 
           <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-black text-kh-accent">📄 ملف الـ PDF:</span>
               <div className="flex flex-wrap gap-2">
-                <button type="button" onClick={() => browseGithubPdfs('pdfs')} className="px-3 py-1.5 rounded-xl bg-kh-gold text-[#0c171b] text-[11px] font-black inline-flex items-center gap-1"><FolderOpen className="w-3.5 h-3.5" /><span>استعراض pdfs من GitHub</span></button>
-                <label className="px-3 py-1.5 rounded-xl bg-kh-accent/15 text-kh-accent text-[11px] font-black cursor-pointer inline-flex items-center gap-1"><FileUp className="w-3.5 h-3.5" /><span>رفع مباشر (≤ 1.5 MB)</span><input type="file" accept="application/pdf" onChange={handleDirectPdfUpload} className="hidden" /></label>
+                <button type="button" onClick={() => browseGithubPdfs('public/pdfs')} className="px-3 py-1.5 rounded-xl bg-kh-gold text-[#0c171b] text-[11px] font-black inline-flex items-center gap-1"><FolderOpen className="w-3.5 h-3.5" /><span>استعراض pdfs من GitHub</span></button>
+                <label className="px-3 py-1.5 rounded-xl bg-kh-accent/15 text-kh-accent text-[11px] font-black cursor-pointer inline-flex items-center gap-1"><FileUp className="w-3.5 h-3.5" /><span>رفع مباشر (≤ 2.5 MB)</span><input type="file" accept="application/pdf" onChange={handleDirectPdfUpload} className="hidden" /></label>
               </div>
             </div>
             {fPdfLabel && <div className="text-[11px] font-black text-emerald-400">{fPdfLabel}</div>}
@@ -180,7 +201,7 @@ export default function AdminLessonsTab() {
 
       {!selectedSubId ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-          {activeTermSubjects.map((sub) => {
+          {scopedSubjects.map((sub) => {
             const subLes = termLessons.filter((l) => l.subjectId === sub.id);
             return (
               <div key={sub.id} className="glass-card rounded-3xl p-5 flex flex-col justify-between gap-4 hover:border-kh-accent/60 transition">
@@ -191,7 +212,7 @@ export default function AdminLessonsTab() {
           })}
         </div>
       ) : (() => {
-        const sub = activeTermSubjects.find((s) => s.id === selectedSubId);
+        const sub = scopedSubjects.find((s) => s.id === selectedSubId);
         const subLes = termLessons.filter((l) => l.subjectId === selectedSubId);
         const shown = chapFilter === 'all' ? subLes : subLes.filter((l) => l.chapterId === chapFilter);
         return (
@@ -211,13 +232,13 @@ export default function AdminLessonsTab() {
                 <div key={l.id} className="glass-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="font-black text-sm">{l.title}</div>
-                    <div className="text-[11px] font-bold text-slate-400">{l.published ? '👁️ ظاهر للطلاب' : '🔒 مخفي'} • مرتبط بـ {(l.linkedExamIds || []).length} امتحانات {l.requireGate ? '• 🔐 بوابة إلزامية' : ''}</div>
+                    <div className="text-[11px] font-bold text-slate-400">{l.published ? '👁️ ظاهر للطلاب' : '🔒 مخفي'} • 👤 المالك: {l.createdByName || 'الإدارة الرئيسية KH'} • مرتبط بـ {(l.linkedExamIds || []).length} امتحانات {l.requireGate ? '• 🔐 بوابة إلزامية' : ''}</div>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <button type="button" onClick={() => openLesson(l.id)} className="px-3 py-1.5 rounded-xl bg-sky-500/15 text-sky-300 text-xs font-black inline-flex items-center gap-1"><Eye className="w-3.5 h-3.5" /><span>معاينة</span></button>
-                    <button type="button" onClick={() => openEditLesson(l)} className="px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black inline-flex items-center gap-1"><Pencil className="w-3.5 h-3.5" /><span>تعديل</span></button>
+                    <button type="button" onClick={() => openLesson(l.id, 'lessons')} className="px-3 py-1.5 rounded-xl bg-sky-500/15 text-sky-300 text-xs font-black inline-flex items-center gap-1"><Eye className="w-3.5 h-3.5" /><span>معاينة</span></button>
+                    {(isSuperAdmin || l.createdBy === currentUserKey) && <button type="button" onClick={() => openEditLesson(l)} className="px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black inline-flex items-center gap-1"><Pencil className="w-3.5 h-3.5" /><span>تعديل</span></button>}
                     <button type="button" onClick={() => togglePublish(l)} className={`px-3 py-1.5 rounded-xl text-xs font-black ${l.published ? 'bg-amber-500/15 text-kh-gold' : 'bg-emerald-500/15 text-emerald-400'}`}>{l.published ? 'إخفاء 🔒' : 'إظهار + إشعار 👁️'}</button>
-                    <button type="button" onClick={() => updateState((p) => ({ ...p, lessons: p.lessons.filter((x) => x.id !== l.id) }))} className="p-2 rounded-xl bg-rose-500/15 text-rose-400"><Trash2 className="w-4 h-4" /></button>
+                    {(isSuperAdmin || l.createdBy === currentUserKey) && <button type="button" onClick={() => { updateState((p) => ({ ...p, lessons: p.lessons.filter((x) => x.id !== l.id) }), { immediate: true }); broadcastLiveSignal('content_crud', { action: 'del_lesson', id: l.id }); }} className="p-2 rounded-xl bg-rose-500/15 text-rose-400"><Trash2 className="w-4 h-4" /></button>}
                   </div>
                 </div>
               ))}
@@ -228,9 +249,9 @@ export default function AdminLessonsTab() {
 
       <Modal open={ghOpen} onClose={() => setGhOpen(false)} title={`📂 استعراض ملفات PDF — ${ghPath}`}>
         <div className="space-y-2">
-          {ghPath !== 'pdfs' && <button type="button" onClick={() => browseGithubPdfs(ghPath.split('/').slice(0, -1).join('/') || 'pdfs')} className="px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black">↩ رجوع للمجلد الأعلى</button>}
+          {ghPath !== 'public/pdfs' && ghPath !== 'pdfs' && <button type="button" onClick={() => browseGithubPdfs(ghPath.split('/').slice(0, -1).join('/') || 'pdfs')} className="px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black">↩ رجوع للمجلد الأعلى</button>}
           {ghLoading ? <div className="text-center py-6 text-xs font-bold text-slate-400">جاري تحميل المجلد من GitHub...</div> : ghItems.map((item) => (
-            <button key={item.path} type="button" onClick={() => { if (item.type === 'dir') browseGithubPdfs(item.path); else { setFPdfUrl(item.path); setFPdfLabel(`✅ تم اختيار من GitHub: ${item.name}`); setGhOpen(false); } }} className="w-full text-right p-3 rounded-xl bg-slate-50 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] hover:border-kh-accent text-xs font-bold flex items-center justify-between">
+            <button key={item.path} type="button" onClick={() => { if (item.type === 'dir') browseGithubPdfs(item.path); else { setFPdfUrl(item.path.replace(/^public\//, '')); setFPdfLabel(`✅ تم اختيار من GitHub: ${item.name}`); setGhOpen(false); } }} className="w-full text-right p-3 rounded-xl bg-slate-50 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] hover:border-kh-accent text-xs font-bold flex items-center justify-between">
               <span>{item.type === 'dir' ? `📁 ${item.name}` : `📄 ${item.name}`}</span>
               <span className="text-[10px] text-kh-accent font-black">{item.type === 'dir' ? 'فتح' : 'اختيار'}</span>
             </button>

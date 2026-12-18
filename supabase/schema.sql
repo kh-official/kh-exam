@@ -237,3 +237,12 @@ alter publication supabase_realtime add table public.chat_messages;
 alter publication supabase_realtime add table public.notifications;
 alter publication supabase_realtime add table public.exams;
 alter publication supabase_realtime add table public.lessons;
+
+-- Universal Real-Time Sync State Table (syncs all exams, lessons, schedules, agenda, chat, users, settings across all devices)
+create table if not exists public.app_state (
+  id text primary key,
+  data jsonb not null default '{}'::jsonb,
+  rev bigint not null default 1,
+  updated_at timestamptz not null default now()
+);
+alter publication supabase_realtime add table public.app_state;

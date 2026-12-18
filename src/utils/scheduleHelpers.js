@@ -182,3 +182,9 @@ export function isExamScheduleVisibleForStudent(item, user, termId) {
   if (!item.group) return true;
   return isLectureVisibleForStudent(item, user, termId);
 }
+
+export function isLectureCanceledForWeek(lec, weekStartSat) {
+  if (!lec?.canceled) return false;
+  if (!lec.canceledWeekStart) return true;
+  return lec.canceledWeekStart === weekStartSat;
+}
