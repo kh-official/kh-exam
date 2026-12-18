@@ -334,7 +334,7 @@ export default function AuthPage() {
               اسم المستخدم {tab === 'register' && <span className="text-[10px] text-slate-400">(4 أحرف إنجليزية على الأقل)</span>}
             </label>
             <input value={username} onChange={(e) => setUsername(e.target.value)} required dir="ltr" placeholder={tab === 'register' ? 'ahmed2026' : 'username'} className="w-full px-3.5 py-2.5 rounded-xl bg-[#0b1519] border border-[#243d46] text-sm font-bold text-white font-latin outline-none focus:border-kh-accent" />
-            {tab === 'register' && cleanKey.length > 0 && (
+            {tab === 'register' && !busy && !recoveryModal && cleanKey.length > 0 && (
               <div className="mt-1.5 space-y-1.5">
                 {isUsernameTaken ? (
                   <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 space-y-1.5">
