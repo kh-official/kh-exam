@@ -194,12 +194,22 @@ async function _flushPushQueue() {
     try {
       const rev = Math.max(Date.now(), _knownRev + 1);
       setKnownRev(rev);
-      const { error } = await supabase.from('app_state').upsert({
+      let { error } = await supabase.from('app_state').upsert({
         id: 'main',
         data: payload,
         rev,
         updated_at: new Date().toISOString()
       });
+      if (error) {
+        await new Promise((r) => setTimeout(r, 500));
+        const retry = await supabase.from('app_state').upsert({
+          id: 'main',
+          data: payload,
+          rev: rev + 1,
+          updated_at: new Date().toISOString()
+        });
+        error = retry.error;
+      }
       if (error) throw error;
       ok = true;
       _syncHoldUntil = Date.now() + 1500;
@@ -273,11 +283,13 @@ export async function syncFromSupabase(currentState, forceRefresh = false) {
     }
 
     const seed = createInitialSeed();
-    const mergedRaw = ensureAll8Terms({ ...seed, ...row.data }, seed);
+    let mergedRaw = ensureAll8Terms({ ...seed, ...row.data }, seed);
     // Preserve newer passwords if local device has a more recent passwordUpdatedAt
     if (!forceRefresh && currentState?.users) {
       mergedRaw.users = mergeUsersPreservingNewerPasswords(currentState.users, mergedRaw.users);
     }
+    // Enforce deletion tombstones from BOTH local & cloud so deleted users can NEVER return!
+    mergedRaw = applyDeletedUsersTombstones(mergedRaw, currentState?.deletedUsers || {});
     mergedRaw.users = ensureUniqueStudentIds(mergedRaw.users);
     if (remoteRev) setKnownRev(remoteRev);
     saveLocalState(mergedRaw);
@@ -331,7 +343,7 @@ export async function pushAttemptToSupabase(att) {
   } catch {}
 }
 
-export function purgeUserFromStateObj(obj, userKey) {
+export function purgeUserFromStateObj(obj, userKey, deletedAt = Date.now()) {
   if (!obj || !userKey) return obj;
   const nextUsers = { ...(obj.users || {}) };
   delete nextUsers[userKey];
@@ -368,9 +380,15 @@ export function purgeUserFromStateObj(obj, userKey) {
   const nextBookmarks = { ...(obj.bookmarks || {}) };
   delete nextBookmarks[userKey];
 
+  const nextDeleted = { ...(obj.deletedUsers || {}) };
+  if (deletedAt) {
+    nextDeleted[userKey] = Math.max(Number(nextDeleted[userKey] || 0), Number(deletedAt));
+  }
+
   return {
     ...obj,
     users: nextUsers,
+    deletedUsers: nextDeleted,
     attempts: nextAttempts,
     lessonProgress: nextLessonProgress,
     mistakes: nextMistakes,
@@ -443,4 +461,31 @@ export function ensureUniqueStudentIds(usersMap = {}) {
     }
   });
   return changed ? next : usersMap;
+}
+
+export function mergeDeletedTombstones(localDel = {}, remoteDel = {}) {
+  const merged = { ...(remoteDel || {}) };
+  Object.entries(localDel || {}).forEach(([k, ts]) => {
+    const n = Number(ts || 0);
+    if (n > Number(merged[k] || 0)) merged[k] = n;
+  });
+  return merged;
+}
+
+export function applyDeletedUsersTombstones(stateObj, extraDeleted = {}) {
+  if (!stateObj) return stateObj;
+  const deletedUsers = mergeDeletedTombstones(extraDeleted, stateObj.deletedUsers);
+  if (!Object.keys(deletedUsers).length) return stateObj;
+  let next = { ...stateObj, deletedUsers };
+  Object.entries(deletedUsers).forEach(([uKey, delTs]) => {
+    if (uKey === 'kh') return;
+    const u = next.users?.[uKey];
+    if (!u) return;
+    const createdTs = new Date(u.createdAt || 0).getTime() || 0;
+    // If user was created BEFORE or AT the deletion timestamp, permanently strip them!
+    if (!createdTs || createdTs <= Number(delTs)) {
+      next = purgeUserFromStateObj(next, uKey, delTs);
+    }
+  });
+  return next;
 }

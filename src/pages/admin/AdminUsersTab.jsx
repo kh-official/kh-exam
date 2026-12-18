@@ -159,12 +159,17 @@ export default function AdminUsersTab() {
   };
 
   const deleteUser = async (u) => {
-    broadcastLiveSignal('user_del', { userKey: u.userKey });
+    const delTs = Date.now();
+    broadcastLiveSignal('user_del', { userKey: u.userKey, deletedAt: delTs });
     purgeUserFromAutoBackup(u.userKey);
     deleteUserDataFromSupabase(u.userKey);
-    await updateState((prev) => purgeUserFromStateObj(prev, u.userKey), { immediate: true });
-    broadcastLiveSignal('user_del', { userKey: u.userKey });
-    showToast('تم حذف الحساب نهائياً من السيرفر وكل الأجهزة لحظياً ✓', 'info');
+    const ok = await updateState((prev) => purgeUserFromStateObj(prev, u.userKey, delTs), { immediate: true });
+    broadcastLiveSignal('user_del', { userKey: u.userKey, deletedAt: delTs });
+    if (ok) {
+      showToast('تم حذف الحساب نهائياً وتأكيد المسح من السيرفر ✓', 'info');
+    } else {
+      showToast('تم حذف الحساب محلياً — تأكد من الإنترنت لإتمام المزامنة', 'warning');
+    }
   };
 
   const generateAdminRecoveryCode = async (u) => {

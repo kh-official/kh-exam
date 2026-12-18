@@ -239,7 +239,7 @@ export default function AuthPage() {
           termSections,
           permissions: {}, allowedSubjects: [], suspended: false, streakCount: 0, createdAt: new Date().toISOString()
         };
-        updateState((prev) => { const cleaned = purgeUserFromStateObj(prev, key); const nextUsers = ensureUniqueStudentIds({ ...cleaned.users, [key]: newUser }); return { ...cleaned, users: nextUsers }; }, { immediate: true });
+        await updateState((prev) => { const cleaned = purgeUserFromStateObj(prev, key, 0); const nextDel = { ...(cleaned.deletedUsers || {}) }; delete nextDel[key]; const nextUsers = ensureUniqueStudentIds({ ...cleaned.users, [key]: newUser }); return { ...cleaned, deletedUsers: nextDel, users: nextUsers }; }, { immediate: true });
         setRecoveryModal({ key, fullName: newUser.fullName, studentId, recCode });
       } finally {
         setBusy(false);

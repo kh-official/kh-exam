@@ -372,7 +372,7 @@ export function AppProvider({ children }) {
       })
       .on('broadcast', { event: 'user_del' }, ({ payload }) => {
         if (!payload?.userKey) return;
-        const next = purgeUserFromStateObj(stateRef.current, payload.userKey);
+        const next = purgeUserFromStateObj(stateRef.current, payload.userKey, payload.deletedAt || Date.now());
         purgeUserFromAutoBackup(payload.userKey);
         try { localStorage.removeItem(`kh_bio_${payload.userKey}`); } catch {}
         holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
