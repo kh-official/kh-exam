@@ -402,7 +402,15 @@ export default function AuthPage() {
                   const savedCredId = localStorage.getItem(`kh_bio_${quickBioUser.userKey}`);
                   await verifyWebAuthnBiometric(savedCredId);
                   const freshState = await syncNow(true);
-                  showToast(`تم الدخول السريع بالبصمة — أهلاً يا ${quickBioUser.fullName} ✓`, 'success');
+                  const liveUser = freshState?.users?.[quickBioUser.userKey];
+                  if (!liveUser) {
+                    try { localStorage.removeItem(`kh_bio_${quickBioUser.userKey}`); } catch {}
+                    return showToast('هذا الحساب غير موجود أو تم حذفه — يرجى إنشاء حساب جديد', 'error');
+                  }
+                  if (liveUser.suspended && liveUser.role !== 'super_admin') {
+                    return showToast('حسابك مجمد مؤقتاً من الإدارة', 'error');
+                  }
+                  showToast(`تم الدخول السريع بالبصمة — أهلاً يا ${liveUser.fullName} ✓`, 'success');
                   login(quickBioUser.userKey, freshState?.users);
                 } catch (err) {
                   showToast(err.message || 'تعذر التحقق بالبصمة — يمكنك الدخول بكلمة المرور', 'warning');

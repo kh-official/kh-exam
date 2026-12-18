@@ -158,12 +158,13 @@ export default function AdminUsersTab() {
     showToast(nextSuspended ? 'تم تجميد الحساب فوراً ⛔' : 'تم فك تجميد الحساب فوراً ✓', 'info');
   };
 
-  const deleteUser = (u) => {
-    updateState((prev) => purgeUserFromStateObj(prev, u.userKey), { immediate: true });
+  const deleteUser = async (u) => {
+    broadcastLiveSignal('user_del', { userKey: u.userKey });
     purgeUserFromAutoBackup(u.userKey);
     deleteUserDataFromSupabase(u.userKey);
+    await updateState((prev) => purgeUserFromStateObj(prev, u.userKey), { immediate: true });
     broadcastLiveSignal('user_del', { userKey: u.userKey });
-    showToast('تم حذف الحساب نهائياً بكل بياناته ومحاولاته ومن النسخ الاحتياطية التلقائية', 'info');
+    showToast('تم حذف الحساب نهائياً من السيرفر وكل الأجهزة لحظياً ✓', 'info');
   };
 
   const generateAdminRecoveryCode = async (u) => {

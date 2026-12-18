@@ -121,7 +121,7 @@ export function AppProvider({ children }) {
   // Initial Supabase sync + Realtime + smart rev polling (strictly respects push lock)
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
-    syncFromSupabase(stateRef.current, false).then(({ synced, state: next }) => {
+    syncFromSupabase(stateRef.current, true).then(({ synced, state: next }) => {
       if (synced) {
         stateRef.current = next;
         setState(next);
@@ -374,7 +374,13 @@ export function AppProvider({ children }) {
         if (!payload?.userKey) return;
         const next = purgeUserFromStateObj(stateRef.current, payload.userKey);
         purgeUserFromAutoBackup(payload.userKey);
+        try { localStorage.removeItem(`kh_bio_${payload.userKey}`); } catch {}
         holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
+        if (loadSessionUserKey() === payload.userKey) {
+          saveSessionUserKey(null);
+          setCurrentUserKey(null);
+          setToast({ message: 'تم حذف هذا الحساب من قِبل الإدارة', type: 'warning', id: Date.now() });
+        }
       })
       .on('broadcast', { event: 'admin_approval_req' }, ({ payload }) => {
         if (!payload?.reqObj?.id) return;
@@ -517,6 +523,15 @@ export function AppProvider({ children }) {
   const currentUser = currentUserKey ? state.users[currentUserKey] || null : null;
   const isSuperAdmin = currentUser?.role === 'super_admin';
   const isAdmin = currentUser?.role === 'super_admin' || currentUser?.role === 'sub_admin';
+
+  // Immediately log out if the active account was deleted on another device
+  useEffect(() => {
+    if (currentUserKey && !state.users?.[currentUserKey]) {
+      saveSessionUserKey(null);
+      setCurrentUserKey(null);
+      try { localStorage.removeItem(`kh_bio_${currentUserKey}`); } catch {}
+    }
+  }, [currentUserKey, state.users]);
 
   // Immediately kick demoted Sub-Admins out of Admin Dashboard back to Student Home
   useEffect(() => {

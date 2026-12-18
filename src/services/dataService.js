@@ -166,7 +166,7 @@ let _queuedResolvers = [];
 let _syncHoldUntil = 0;
 
 function setKnownRev(rev) {
-  if (rev > _knownRev) {
+  if (rev && rev !== _knownRev) {
     _knownRev = rev;
     try { localStorage.setItem(REV_STORAGE_KEY, String(rev)); } catch {}
   }
@@ -267,8 +267,8 @@ export async function syncFromSupabase(currentState, forceRefresh = false) {
     }
 
     const remoteRev = Number(row.rev || 0);
-    // Strict monotonic check: ignore any cloud snapshot older than or equal to what we already have/pushed
-    if (!forceRefresh && remoteRev && remoteRev <= _knownRev) {
+    // Ignore only if we already hold this exact cloud revision (handles clock skew between devices!)
+    if (!forceRefresh && remoteRev && remoteRev === _knownRev) {
       return { synced: false, state: currentState };
     }
 
@@ -299,7 +299,7 @@ export async function checkCloudRevAndSync(currentState) {
       .maybeSingle();
     if (error || !meta?.rev || isCloudPushBusy()) return { synced: false, state: currentState };
     const remoteRev = Number(meta.rev);
-    if (remoteRev > _knownRev) {
+    if (remoteRev && remoteRev !== _knownRev) {
       return await syncFromSupabase(currentState, false);
     }
     return { synced: false, state: currentState };
