@@ -71,7 +71,9 @@ function bufToB64(buf) {
 }
 
 function b64ToBuf(b64) {
-  const bin = atob(String(b64 || ''));
+  let norm = String(b64 || '').trim().replace(/-/g, '+').replace(/_/g, '/');
+  while (norm.length % 4 !== 0) norm += '=';
+  const bin = atob(norm);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
   return bytes;
