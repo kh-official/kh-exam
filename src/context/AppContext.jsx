@@ -114,14 +114,14 @@ export function AppProvider({ children }) {
       const perm = await Notification.requestPermission();
       setPhoneNotifPerm(perm);
       if (perm === 'granted') {
-        sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic('KH EXAM ✓', 'تم تفعيل إشعارات الهاتف بنجاح — ستصلك تنبيهات الشروحات والامتحانات والجداول فور نزولها!');
+        sendNativePhoneNotification('KH EXAM ✓', 'تم تفعيل إشعارات الهاتف بنجاح — ستصلك تنبيهات الشروحات والامتحانات والجداول فور نزولها!');
       }
       return perm;
     } catch {
       return 'denied';
     }
   }, []);
-  useEffect(() => subscribeCloudSyncState, sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic(setCloudSyncStatus), []);
+  useEffect(() => subscribeCloudSyncState(setCloudSyncStatus), []);
 
   useEffect(() => {
     try {
@@ -205,7 +205,7 @@ export function AppProvider({ children }) {
           if (!isMuted) {
             setToast({ message: toastMsg, type: 'info', id: Date.now() });
             setTimeout(() => setToast((t) => (t && t.message === toastMsg ? null : t)), 4000);
-            sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic(toastMsg, (msg.text || '').slice(0, 120));
+            sendNativePhoneNotification(toastMsg, (msg.text || '').slice(0, 120));
           }
         }
       })
@@ -219,7 +219,7 @@ export function AppProvider({ children }) {
         saveLocalState(next);
         const me = loadSessionUserKey();
         if (!payload.targetUserKey || payload.targetUserKey === me) {
-          sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic(payload.title || 'إشعار جديد — KH EXAM', payload.message || '');
+          sendNativePhoneNotification(payload.title || 'إشعار جديد — KH EXAM', payload.message || '');
         }
       })
       .on('broadcast', { event: 'notif_update' }, ({ payload }) => {
@@ -429,7 +429,7 @@ export function AppProvider({ children }) {
       .on('broadcast', { event: 'user_del' }, ({ payload }) => {
         if (!payload?.userKey) return;
         const next = purgeUserFromStateObj(stateRef.current, payload.userKey, payload.deletedAt || Date.now());
-        purgeUserFromAutoBackup, subscribeCloudSyncState, sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic(payload.userKey);
+        purgeUserFromAutoBackup(payload.userKey);
         try { localStorage.removeItem(`kh_bio_${payload.userKey}`); } catch {}
         holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
         if (loadSessionUserKey() === payload.userKey) {
