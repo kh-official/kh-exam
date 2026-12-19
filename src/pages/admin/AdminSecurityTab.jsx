@@ -14,7 +14,7 @@ function getDeviceLabel() {
 }
 
 export default function AdminSecurityTab() {
-  const { state, updateState, isSuperAdmin, showToast } = useApp();
+  const { state, updateState, isSuperAdmin, showToast, phoneNotifPerm, phoneNotifEnabled, togglePhoneNotifications } = useApp();
   const sec = state.config?.adminSecurity || {
     requirePin: false,
     pinHash: '',
@@ -30,8 +30,7 @@ export default function AdminSecurityTab() {
   const [newKhPw2, setNewKhPw2] = useState('');
   const [busyKey, setBusyKey] = useState('');
 
-  if (!isSuperAdmin) {
-    const [autoBackupDate, setAutoBackupDate] = useState(() => {
+  const [autoBackupDate, setAutoBackupDate] = useState(() => {
     try { return JSON.parse(localStorage.getItem('kh_exam_auto_backup_latest') || 'null')?.savedAt || ''; } catch { return ''; }
   });
 
@@ -87,7 +86,8 @@ export default function AdminSecurityTab() {
     }
   };
 
-  return (
+  if (!isSuperAdmin) {
+    return (
       <div className="glass-card rounded-3xl p-8 text-center text-sm font-black text-rose-400">
         🔒 هذا القسم حصري للإدارة الرئيسية (KH) فقط.
       </div>
