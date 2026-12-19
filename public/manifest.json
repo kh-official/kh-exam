@@ -2,7 +2,7 @@
   "id": "/kh-exam/",
   "name": "KH EXAM",
   "short_name": "KH EXAM",
-  "description": "المنصة الجامعية الذكية — الشرح، الامتحانات، الجداول الجامعية، والمراكز",
+  "description": "KH EXAM — الشرح، الامتحانات، الجداول الجامعية، والمراكز",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

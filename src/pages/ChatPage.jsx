@@ -3,12 +3,12 @@ import { Send, Plus, Trash2, MessageSquare, Lock, Unlock, UserCheck } from 'luci
 import { useApp } from '../context/AppContext';
 import Watermark from '../components/common/Watermark';
 import { uid } from '../utils/crypto';
-import { broadcastLiveSignal } from '../services/dataService';
+import { broadcastLiveSignal, v5SendChatAtomic, triggerClosedAppWebPush } from '../services/dataService';
 
 export default function ChatPage() {
   const {
     state, updateState, currentUser, currentUserKey, isSuperAdmin, isAdmin,
-    activeTerm, activeTermSubjects, addNotification, showToast
+    activeTerm, activeTermSubjects, addNotification, showToast, mutedChatGroups, toggleMuteChatGroup
   } = useApp();
 
   const [tab, setTab] = useState('dm'); // dm | groups
@@ -108,7 +108,7 @@ export default function ChatPage() {
       const nextMsgs = { ...(prev.chat?.dmMsgs || {}) };
       delete nextThreads[tid];
       delete nextMsgs[tid];
-      return { ...prev, chat: { ...prev.chat, dmThreads: nextThreads, dmMsgs: nextMsgs } };
+      return { ...prev, deletedDmThreadIds: { ...(prev.deletedDmThreadIds || {}), [tid]: Date.now() }, chat: { ...prev.chat, dmThreads: nextThreads, dmMsgs: nextMsgs } };
     }, { immediate: true });
     if (activeDmId === tid) setActiveDmId(null);
     broadcastLiveSignal('chat_action', { type: 'delete_dm', tid });
@@ -158,7 +158,34 @@ export default function ChatPage() {
         }
       };
     }, { immediate: true });
-    broadcastLiveSignal('chat_msg', { key, roomId, roomType, groupName: roomType === 'group' ? (state.chat?.groups?.[roomId]?.name || '') : '', msg: m, thread: roomType === 'dm' ? state.chat?.dmThreads?.[roomId] : null });
+    const dmThreadObj = roomType === 'dm' ? { ...(state.chat?.dmThreads?.[roomId] || {}), updatedAt: m.createdAt } : null;
+    // V5 Atomic Chat Persistence (works cleanly under V5 RLS for both students & admins!)
+    v5SendChatAtomic(currentUserKey, roomType, roomId, m, dmThreadObj).then((res) => {
+      if (res && res.ok === false && res.error === 'RATE_LIMITED') {
+        showToast('تم تجاوز الحد المسموح للرسائل في الدقيقة — انتظر لحظة وحاول مرة أخرى', 'warning');
+      }
+    });
+    const grpName = roomType === 'group' ? (state.chat?.groups?.[roomId]?.name || 'جروب المادة') : '';
+    broadcastLiveSignal('chat_msg', { key, roomId, roomType, groupName: grpName, msg: m, thread: dmThreadObj });
+    // Trigger Closed-App Background Web Push for DMs & Group chats
+    if (roomType === 'dm' && dmThreadObj) {
+      const recipientKey = dmThreadObj.studentKey === currentUserKey ? (dmThreadObj.adminKey || 'kh') : dmThreadObj.studentKey;
+      if (recipientKey) {
+        triggerClosedAppWebPush({
+          title: `💬 رسالة من ${m.senderName}`,
+          body: m.body.slice(0, 140),
+          targetUserKey: recipientKey,
+          excludeUserKey: currentUserKey
+        });
+      }
+    } else if (roomType === 'group') {
+      triggerClosedAppWebPush({
+        title: `💬 ${grpName} — ${m.senderName}`,
+        body: m.body.slice(0, 140),
+        excludeUserKey: currentUserKey,
+        groupId: roomId
+      });
+    }
     setMsgText('');
   };
 

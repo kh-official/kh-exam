@@ -119,7 +119,7 @@ export default function AdminExamsTab() {
     updateState((prev) => ({
       ...prev,
       exams: prev.exams.map((ex) => (ex.id === qsExam.id ? { ...ex, questions: updatedQs } : ex))
-    }));
+    }), { immediate: true });
     const nextQsEx = { ...qsExam, questions: updatedQs };
     setQsExam(nextQsEx);
     broadcastLiveSignal('content_crud', { action: 'upsert_exam', item: nextQsEx });
@@ -133,7 +133,7 @@ export default function AdminExamsTab() {
     updateState((prev) => ({
       ...prev,
       exams: prev.exams.map((ex) => (ex.id === qsExam.id ? { ...ex, questions: updatedQs } : ex))
-    }));
+    }), { immediate: true });
     const nextQsEx = { ...qsExam, questions: updatedQs };
     setQsExam(nextQsEx);
     broadcastLiveSignal('content_crud', { action: 'upsert_exam', item: nextQsEx });
@@ -300,7 +300,7 @@ export default function AdminExamsTab() {
           </div>
           <div className="flex gap-2">
             <button type="submit" className="flex-1 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">حفظ الجدولة التلقائية ✓</button>
-            {schedExam?.publishAt && <button type="button" onClick={() => { updateState((p) => ({ ...p, exams: p.exams.map((x) => x.id === schedExam.id ? { ...x, publishAt: '' } : x) })); setSchedExam(null); }} className="px-4 py-2.5 rounded-xl bg-rose-500/15 text-rose-400 text-xs font-black">إلغاء الجدولة</button>}
+            {schedExam?.publishAt && <button type="button" onClick={() => { updateState((p) => ({ ...p, exams: p.exams.map((x) => x.id === schedExam.id ? { ...x, publishAt: '' } : x) }), { immediate: true }); setSchedExam(null); }} className="px-4 py-2.5 rounded-xl bg-rose-500/15 text-rose-400 text-xs font-black">إلغاء الجدولة</button>}
           </div>
         </form>
       </Modal>

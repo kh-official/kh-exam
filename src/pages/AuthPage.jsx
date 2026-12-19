@@ -288,7 +288,7 @@ export default function AuthPage() {
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-kh-accent/15 border border-kh-accent/35 text-kh-accent text-xs font-black">
             <ShieldCheck className="w-3.5 h-3.5" /><span>{state.config.platformName || 'KH EXAM'}</span>
           </div>
-          <h1 className="text-2xl font-black text-white">المنصة الجامعية الذكية</h1>
+          <h1 className="text-2xl font-black text-white font-latin tracking-wide">KH EXAM</h1>
           <p className="text-xs font-bold text-slate-400">{state.config?.texts?.platformSubtitle || 'KH By Khairy'} • الشرح، الامتحانات، الجداول الجامعية، والمراكز</p>
         </div>
 

@@ -874,9 +874,94 @@ export default function AdminSchedulesTab() {
             <label className="block text-[11px] font-black text-slate-400 mb-1">ملاحظة إضافية لخطة اليوم (اختياري)</label>
             <input value={pDropNote} onChange={(e) => setPDropNote(e.target.value)} placeholder="مثلاً: راجعوا ملخص الفصل الأول قبل الامتحان" className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
           </div>
-          <button type="submit" className="px-5 py-2.5 rounded-xl bg-emerald-500 text-white text-xs font-black">نشر خطة اليوم + تفعيل النزول التلقائي ✓</button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="submit" className="px-5 py-2.5 rounded-xl bg-emerald-500 text-white text-xs font-black">
+              {editPlanId ? 'حفظ تعديل خطة المذاكرة ✓' : (pPlanDate > todayLocalIso ? `جدولة خطة يوم ${pPlanDate} ⏳` : 'نشر خطة اليوم + تفعيل النزول التلقائي ✓')}
+            </button>
+            {editPlanId && (
+              <button
+                type="button"
+                onClick={() => { setEditPlanId(null); setPTitle(''); setPItemsText(''); setPDropNote(''); setPSchedExamId(''); setPPlanDate(todayLocalIso); }}
+                className="px-4 py-2.5 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black"
+              >
+                إلغاء التعديل
+              </button>
+            )}
+          </div>
         </form>
       )}
+      {subTab === 'daily' && (() => {
+        const termPlans = (state.dailyStudyPlans || [])
+          .filter((pl) => !pl.termId || pl.termId === activeTerm?.id)
+          .sort((a, b) => String(b.planDate || '').localeCompare(String(a.planDate || '')));
+        return (
+          <div className="glass-card rounded-3xl p-5 space-y-3 border border-kh-accent/30">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-black text-sm text-kh-accent">📅 مركز خطط المذاكرة المجدولة والمنشورة ({termPlans.length})</h3>
+              <span className="text-[11px] font-bold text-slate-400">تعديل أو حذف أي خطة مجدولة أو حالية بضغطة واحدة</span>
+            </div>
+            {!termPlans.length ? (
+              <div className="text-center py-5 text-xs font-bold text-slate-400">لا توجد خطط مذاكرة مضافة لهذا الترم بعد.</div>
+            ) : (
+              <div className="space-y-2.5">
+                {termPlans.map((pl) => {
+                  const isFuture = Boolean(pl.planDate && pl.planDate > todayLocalIso);
+                  const isToday = !pl.planDate || pl.planDate === todayLocalIso;
+                  return (
+                    <div key={pl.id} className={`p-4 rounded-2xl border flex flex-wrap items-start justify-between gap-3 ${isFuture ? 'bg-amber-500/5 border-amber-500/35' : isToday ? 'bg-emerald-500/5 border-emerald-500/35' : 'bg-slate-100/60 dark:bg-[#0d181c] border-slate-200 dark:border-[#213840]'}`}>
+                      <div className="space-y-1 flex-1 min-w-[200px]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black ${isFuture ? 'bg-amber-500/20 text-kh-gold' : isToday ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-200 dark:bg-[#192d35] text-slate-400'}`}>
+                            {isFuture ? `⏳ مجدولة (${pl.planDate})` : isToday ? `✅ منشورة اليوم (${pl.planDate || todayLocalIso})` : `📜 سابقة (${pl.planDate})`}
+                          </span>
+                          <span className="font-black text-xs">{pl.title}</span>
+                        </div>
+                        {Array.isArray(pl.items) && pl.items.length > 0 && (
+                          <ul className="text-[11px] font-bold text-slate-400 list-disc list-inside space-y-0.5">
+                            {pl.items.slice(0, 4).map((it, idx) => <li key={idx}>{it}</li>)}
+                          </ul>
+                        )}
+                        {pl.examDropNote && <div className="text-[11px] font-bold text-kh-gold">📌 {pl.examDropNote}</div>}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditPlanId(pl.id);
+                            setPTitle(pl.title || '');
+                            setPPlanDate(pl.planDate || todayLocalIso);
+                            setPItemsText((pl.items || []).join('\n'));
+                            setPDropNote(pl.examDropNote || '');
+                            showToast('تم تحميل الخطة للتعديل فوق ✓', 'info');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-kh-accent/15 text-kh-accent text-[11px] font-black"
+                        >
+                          ✏️ تعديل
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!window.confirm(`حذف خطة «${pl.title}»؟`)) return;
+                            updateState((prev) => ({
+                              ...prev,
+                              dailyStudyPlans: (prev.dailyStudyPlans || []).filter((x) => x.id !== pl.id)
+                            }), { immediate: true });
+                            if (editPlanId === pl.id) setEditPlanId(null);
+                            showToast('تم حذف خطة المذاكرة ✓', 'success');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-rose-500/15 text-rose-400 text-[11px] font-black"
+                        >
+                          🗑️ حذف
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Modal: Quick Compensatory / Makeup Lecture Creator */}
       <Modal open={Boolean(makeupSource)} onClose={() => setMakeupSource(null)} title="🟠 إضافة محاضرة تعويضية">

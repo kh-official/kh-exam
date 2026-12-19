@@ -169,6 +169,46 @@ export default function AdminSecurityTab() {
 
   return (
     <div className="space-y-5">
+      {/* Admin Phone Push Notifications Toggle */}
+      {phoneNotifPerm !== 'unsupported' && (
+        <div className="glass-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-3 border border-kh-accent/35">
+          <div>
+            <h3 className="font-black text-sm flex items-center gap-1.5"><Bell className="w-4 h-4 text-kh-accent" /><span>🔔 إشعارات هاتف الأدمن (الرسائل المباشرة وطلبات الدخول)</span></h3>
+            <p className="text-xs font-bold text-slate-400 mt-0.5">فعّلها لتصلك تنبيهات فورية على موبايلك عند مراسلة أي طالب لك حتى لو التطبيق مقفول — ويمكنك إيقافها أو تشغيلها في أي وقت.</p>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              const res = await togglePhoneNotifications();
+              if (res === 'granted') showToast('تم تشغيل إشعارات هاتف الأدمن بنجاح 🔔✓', 'success');
+              else if (res === 'disabled') showToast('تم إيقاف إشعارات هاتف الأدمن 🔕', 'info');
+              else if (res === 'denied') showToast('يرجى السماح بالإشعارات من إعدادات المتصفح', 'warning');
+            }}
+            className={`px-4 py-2.5 rounded-xl text-xs font-black transition ${phoneNotifEnabled ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-kh-accent text-[#0c171b]'}`}
+          >
+            {phoneNotifEnabled ? '🔔 شغّالة على هذا الجهاز (اضغط للإيقاف)' : '🔕 تفعيل إشعارات هاتف الأدمن'}
+          </button>
+        </div>
+      )}
+
+      {/* Full JSON Backup & Auto-Backup Restore (Moved to Security & Protection Tab) */}
+      <div className="glass-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-3 border border-amber-500/30">
+        <div>
+          <h3 className="font-black text-sm">💾 النسخ الاحتياطي والاستعادة الكاملة (JSON)</h3>
+          <p className="text-xs font-bold text-slate-400 mt-0.5">احتفظ بنسخة كاملة من كل المواد والامتحانات والطلاب — ويتم حفظ نسخة أمان تلقائية يومياً{autoBackupDate ? ` (آخر نسخة تلقائية: ${formatArabicDate(autoBackupDate)})` : ''}.</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={exportFullBackup} className="px-4 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black inline-flex items-center gap-1.5">
+            <Download className="w-4 h-4" /><span>تحميل نسخة احتياطية</span>
+          </button>
+          <label className="px-4 py-2.5 rounded-xl bg-amber-500/15 text-kh-gold text-xs font-black cursor-pointer inline-flex items-center gap-1.5">
+            <Upload className="w-4 h-4" /><span>استعادة من ملف JSON</span>
+            <input type="file" accept=".json,application/json" onChange={importFullBackup} className="hidden" />
+          </label>
+          {autoBackupDate && <button type="button" onClick={restoreAutoBackup} className="px-4 py-2.5 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/35 text-xs font-black">استعادة آخر نسخة تلقائية ↻</button>}
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Step 2: 6-Digit Secret PIN */}
         <div className="glass-card rounded-3xl p-5 space-y-3 border border-kh-accent/30">
@@ -357,46 +397,6 @@ export default function AdminSecurityTab() {
             ))}
           </div>
         )}
-      </div>
-
-      {/* Admin Phone Push Notifications Toggle */}
-      {phoneNotifPerm !== 'unsupported' && (
-        <div className="glass-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-3 border border-kh-accent/35">
-          <div>
-            <h3 className="font-black text-sm flex items-center gap-1.5"><Bell className="w-4 h-4 text-kh-accent" /><span>🔔 إشعارات هاتف الأدمن (الرسائل المباشرة وطلبات الدخول)</span></h3>
-            <p className="text-xs font-bold text-slate-400 mt-0.5">فعّلها لتصلك تنبيهات فورية على موبايلك عند مراسلة أي طالب لك حتى لو التطبيق مقفول — ويمكنك إيقافها أو تشغيلها في أي وقت.</p>
-          </div>
-          <button
-            type="button"
-            onClick={async () => {
-              const res = await togglePhoneNotifications();
-              if (res === 'granted') showToast('تم تشغيل إشعارات هاتف الأدمن بنجاح 🔔✓', 'success');
-              else if (res === 'disabled') showToast('تم إيقاف إشعارات هاتف الأدمن 🔕', 'info');
-              else if (res === 'denied') showToast('يرجى السماح بالإشعارات من إعدادات المتصفح', 'warning');
-            }}
-            className={`px-4 py-2.5 rounded-xl text-xs font-black transition ${phoneNotifEnabled ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-kh-accent text-[#0c171b]'}`}
-          >
-            {phoneNotifEnabled ? '🔔 شغّالة على هذا الجهاز (اضغط للإيقاف)' : '🔕 تفعيل إشعارات هاتف الأدمن'}
-          </button>
-        </div>
-      )}
-
-      {/* Full JSON Backup & Auto-Backup Restore (Moved to Security & Protection Tab) */}
-      <div className="glass-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-3 border border-amber-500/30">
-        <div>
-          <h3 className="font-black text-sm">💾 النسخ الاحتياطي والاستعادة الكاملة (JSON)</h3>
-          <p className="text-xs font-bold text-slate-400 mt-0.5">احتفظ بنسخة كاملة من كل المواد والامتحانات والطلاب — ويتم حفظ نسخة أمان تلقائية يومياً{autoBackupDate ? ` (آخر نسخة تلقائية: ${formatArabicDate(autoBackupDate)})` : ''}.</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={exportFullBackup} className="px-4 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black inline-flex items-center gap-1.5">
-            <Download className="w-4 h-4" /><span>تحميل نسخة احتياطية</span>
-          </button>
-          <label className="px-4 py-2.5 rounded-xl bg-amber-500/15 text-kh-gold text-xs font-black cursor-pointer inline-flex items-center gap-1.5">
-            <Upload className="w-4 h-4" /><span>استعادة من ملف JSON</span>
-            <input type="file" accept=".json,application/json" onChange={importFullBackup} className="hidden" />
-          </label>
-          {autoBackupDate && <button type="button" onClick={restoreAutoBackup} className="px-4 py-2.5 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/35 text-xs font-black">استعادة آخر نسخة تلقائية ↻</button>}
-        </div>
       </div>
 
       {/* PIN Setup Modal */}

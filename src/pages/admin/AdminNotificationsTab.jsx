@@ -9,6 +9,7 @@ export default function AdminNotificationsTab() {
   const { state, updateState, isSuperAdmin, activeTerm, addNotification, showToast } = useApp();
   const [mode, setMode] = useState('public'); // public | private
   const [targetUser, setTargetUser] = useState('');
+  const [studentQuery, setStudentQuery] = useState('');
   const [title, setTitle] = useState('');
   const [message, setMessage] = useState('');
   const [linkedExamId, setLinkedExamId] = useState('');
@@ -81,12 +82,39 @@ export default function AdminNotificationsTab() {
               <button type="button" onClick={() => setMode('public')} className={`py-2 rounded-lg text-xs font-black ${mode === 'public' ? 'bg-kh-accent text-[#0c171b]' : 'text-slate-400'}`}>📢 عام لكل الطلاب</button>
               <button type="button" onClick={() => setMode('private')} className={`py-2 rounded-lg text-xs font-black ${mode === 'private' ? 'bg-kh-gold text-[#0c171b]' : 'text-slate-400'}`}>🔒 خاص لطالب محدد</button>
             </div>
-            {mode === 'private' && (
-              <select value={targetUser} onChange={(e) => setTargetUser(e.target.value)} className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold">
-                <option value="">— اختر الطالب المستلم —</option>
-                {students.map((s) => <option key={s.userKey} value={s.userKey}>{s.fullName} ({s.studentId})</option>)}
-              </select>
-            )}
+            {mode === 'private' && (() => {
+              const q = studentQuery.trim().toLowerCase();
+              const filteredStudents = !q ? students : students.filter((s) =>
+                (s.fullName || '').toLowerCase().includes(q) ||
+                (s.userKey || '').toLowerCase().includes(q) ||
+                (s.studentId || '').toLowerCase().includes(q)
+              );
+              return (
+                <div className="space-y-2">
+                  <input
+                    value={studentQuery}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setStudentQuery(val);
+                      const vq = val.trim().toLowerCase();
+                      if (vq) {
+                        const exact = students.find((s) =>
+                          (s.userKey || '').toLowerCase() === vq ||
+                          (s.studentId || '').toLowerCase() === vq
+                        );
+                        if (exact) setTargetUser(exact.userKey);
+                      }
+                    }}
+                    placeholder="🔍 ابحث عن الطالب بالاسم أو @username أو كود ST-xxx..."
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/40 text-xs font-bold"
+                  />
+                  <select value={targetUser} onChange={(e) => setTargetUser(e.target.value)} className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold">
+                    <option value="">— اختر الطالب المستلم ({filteredStudents.length} طالب مطابق) —</option>
+                    {filteredStudents.map((s) => <option key={s.userKey} value={s.userKey}>{s.fullName} • @{s.userKey} ({s.studentId})</option>)}
+                  </select>
+                </div>
+              );
+            })()}
           </>
         )}
         <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="عنوان الإشعار (اختياري)" className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />

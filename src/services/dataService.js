@@ -226,7 +226,9 @@ async function _flushPushQueue() {
           .select('data, rev')
           .eq('id', 'main')
           .maybeSingle();
+        var serverSnapshot = null;
         if (latestRow?.data?.config) {
+          serverSnapshot = latestRow.data;
           cloudRev = Number(latestRow.rev || 0);
           finalPayload = mergeStateBeforeCloudPush(latestRow.data, payload);
         }
@@ -240,29 +242,33 @@ async function _flushPushQueue() {
         const sKey = loadSessionUserKey();
         const sUser = sKey ? (finalPayload.users?.[sKey] || payload.users?.[sKey]) : null;
         const isAdm = sUser?.role === 'super_admin' || sUser?.role === 'sub_admin';
-        if (isAdm && sUser?.passwordHash) {
+        // Use server's pre-change passwordHash for RPC auth so password changes succeed cleanly!
+        const authPwHash = serverSnapshot?.users?.[sKey]?.passwordHash || sUser?.passwordHash || '';
+        if (isAdm && authPwHash) {
           const { data: rpcRes, error: rpcErr } = await supabase.rpc('kh_v5_admin_commit', {
             p_admin_key: sKey,
-            p_admin_pw_hash: sUser.passwordHash,
+            p_admin_pw_hash: authPwHash,
             p_new_state: finalPayload,
             p_action_note: 'admin_state_sync'
           });
           if (rpcErr || !rpcRes?.ok) error = rpcErr || new Error(rpcRes?.error || 'ADMIN_COMMIT_FAILED');
           else if (rpcRes.rev) rev = Number(rpcRes.rev);
         } else if (sKey && sUser) {
-          // Student writes are strictly scoped atomically to ONLY their own progress/bookmarks/profile!
+          // Student writes are strictly scoped atomically to ONLY their own progress/bookmarks/profile/reports!
           const myChecks = {};
           Object.entries(finalPayload.dailyPlanChecks || {}).forEach(([ck, cv]) => {
             if (ck.startsWith(`${sKey}__`)) myChecks[ck] = cv;
           });
+          const remoteRepIds = new Set((serverSnapshot?.questionReports || []).map((r) => r.id));
+          const newStudentReport = (payload.questionReports || []).find((r) => r.byKey === sKey && !remoteRepIds.has(r.id)) || null;
           const { data: rpcRes, error: rpcErr } = await supabase.rpc('kh_v5_student_patch', {
             p_user_key: sKey,
-            p_pw_hash: sUser.passwordHash || '',
+            p_pw_hash: authPwHash,
             p_user_patch: sUser,
             p_lesson_progress: finalPayload.lessonProgress?.[sKey] || null,
             p_bookmarks: finalPayload.bookmarks?.[sKey] || null,
             p_daily_checks: Object.keys(myChecks).length ? myChecks : null,
-            p_report: null
+            p_report: newStudentReport
           });
           if (rpcErr || !rpcRes?.ok) error = rpcErr || new Error(rpcRes?.error || 'STUDENT_PATCH_FAILED');
           else if (rpcRes.rev) rev = Number(rpcRes.rev);
@@ -397,7 +403,7 @@ export async function syncFromSupabase(currentState, forceRefresh = false) {
       mergedRaw.users = mergeUsersPreservingNewerPasswords(currentState.users, mergedRaw.users);
     }
     // Enforce deletion tombstones from BOTH local & cloud so deleted users can NEVER return!
-    mergedRaw = applyDeletedUsersTombstones(mergedRaw, { ...(currentState?.deletedUsers || {}), __lessons: currentState?.deletedLessonIds || {}, __exams: currentState?.deletedExamIds || {} });
+    mergedRaw = applyDeletedUsersTombstones(mergedRaw, { ...(currentState?.deletedUsers || {}), __lessons: currentState?.deletedLessonIds || {}, __exams: currentState?.deletedExamIds || {}, __dms: currentState?.deletedDmThreadIds || {} });
     mergedRaw.users = ensureUniqueStudentIds(mergedRaw.users);
     // If we rescued lost student accounts from this device's cache, safely push them back to cloud!
     if (rescuedCount > 0 && !isCloudPushBusy()) {
@@ -616,6 +622,20 @@ export function applyDeletedUsersTombstones(stateObj, extraDeleted = {}) {
       exams: (next.exams || []).filter((e) => !deletedExamIds[e.id])
     };
   }
+  const deletedDmThreadIds = mergeDeletedTombstones(extraDeleted?.__dms || {}, stateObj.deletedDmThreadIds);
+  if (Object.keys(deletedDmThreadIds).length) {
+    const nextDmThreads = { ...(next.chat?.dmThreads || {}) };
+    const nextDmMsgs = { ...(next.chat?.dmMsgs || {}) };
+    Object.keys(deletedDmThreadIds).forEach((tid) => {
+      delete nextDmThreads[tid];
+      delete nextDmMsgs[tid];
+    });
+    next = {
+      ...next,
+      deletedDmThreadIds,
+      chat: { ...(next.chat || {}), dmThreads: nextDmThreads, dmMsgs: nextDmMsgs }
+    };
+  }
   return next;
 }
 
@@ -656,6 +676,7 @@ function mergeStateBeforeCloudPush(remoteData, localPayload) {
   const deletedUsers = mergeDeletedTombstones(localPayload.deletedUsers, remoteData.deletedUsers);
   const deletedLessonIds = mergeDeletedTombstones(localPayload.deletedLessonIds, remoteData.deletedLessonIds);
   const deletedExamIds = mergeDeletedTombstones(localPayload.deletedExamIds, remoteData.deletedExamIds);
+  const deletedDmThreadIds = mergeDeletedTombstones(localPayload.deletedDmThreadIds, remoteData.deletedDmThreadIds);
 
   // 2. Union-merge users so a stale tab (e.g. 30 users) can NEVER erase 40+ newer cloud users!
   const mergedUsers = { ...(remoteData.users || {}) };
@@ -696,7 +717,7 @@ function mergeStateBeforeCloudPush(remoteData, localPayload) {
   const lChat = localPayload.chat || {};
   const mergedChat = {
     groups: isAdminActor ? { ...(lChat.groups || {}) } : { ...(rChat.groups || {}), ...(lChat.groups || {}) },
-    dmThreads: isAdminActor ? { ...(rChat.dmThreads || {}), ...(lChat.dmThreads || {}) } : { ...(rChat.dmThreads || {}), ...(lChat.dmThreads || {}) },
+    dmThreads: { ...(rChat.dmThreads || {}), ...(lChat.dmThreads || {}) },
     groupMsgs: mergeChatRoomMsgs(rChat.groupMsgs, lChat.groupMsgs),
     dmMsgs: mergeChatRoomMsgs(rChat.dmMsgs, lChat.dmMsgs),
   };
@@ -712,6 +733,7 @@ function mergeStateBeforeCloudPush(remoteData, localPayload) {
       deletedUsers,
       deletedLessonIds,
       deletedExamIds,
+      deletedDmThreadIds,
       attempts: mergedAttempts,
       questionReports: mergedReports,
       lessonProgress: mergedLessonProgress,
@@ -727,6 +749,7 @@ function mergeStateBeforeCloudPush(remoteData, localPayload) {
       deletedUsers,
       deletedLessonIds,
       deletedExamIds,
+      deletedDmThreadIds,
       attempts: mergedAttempts,
       questionReports: mergedReports,
       lessonProgress: mergedLessonProgress,
@@ -738,7 +761,7 @@ function mergeStateBeforeCloudPush(remoteData, localPayload) {
   }
 
   // Enforce all tombstones & unique ST-xxx IDs
-  base = applyDeletedUsersTombstones(base, { ...deletedUsers, __lessons: deletedLessonIds, __exams: deletedExamIds });
+  base = applyDeletedUsersTombstones(base, { ...deletedUsers, __lessons: deletedLessonIds, __exams: deletedExamIds, __dms: deletedDmThreadIds });
   base.users = ensureUniqueStudentIds(base.users);
   return base;
 }
