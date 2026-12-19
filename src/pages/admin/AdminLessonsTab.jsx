@@ -101,8 +101,8 @@ export default function AdminLessonsTab() {
     const file = e.target.files?.[0];
     if (!file) return;
     if (!/\.pdf$/i.test(file.name)) return showToast('يرجى اختيار ملف بصيغة PDF فقط', 'warning');
-    if (file.size > 15 * 1024 * 1024) {
-      return showToast('⛔ الحد الأقصى لحجم ملف الـ PDF هو 15 ميجابايت — يرجى ضغط الملف أولاً ثم إعادة الرفع', 'error');
+    if (file.size > 4 * 1024 * 1024) {
+      return showToast('⛔ الحد الأقصى للرفع المباشر السلس هو 4 ميجابايت — يرجى ضغط الملف أولاً أو رفعه عبر GitHub', 'error');
     }
     setUploadingPdf(true);
     try {
@@ -230,7 +230,7 @@ export default function AdminLessonsTab() {
               <span className="text-xs font-black text-kh-accent">📄 ملف الـ PDF:</span>
               <div className="flex flex-wrap gap-2">
                 <button type="button" onClick={() => browseGithubPdfs('public/pdfs')} className="px-3 py-1.5 rounded-xl bg-kh-gold text-[#0c171b] text-[11px] font-black inline-flex items-center gap-1"><FolderOpen className="w-3.5 h-3.5" /><span>استعراض pdfs من GitHub</span></button>
-                <label className="px-3 py-1.5 rounded-xl bg-kh-accent/15 text-kh-accent text-[11px] font-black cursor-pointer inline-flex items-center gap-1"><FileUp className="w-3.5 h-3.5" /><span>{uploadingPdf ? '⏳ جاري الرفع...' : 'رفع مباشر (≤ 15 MB)'}</span><input type="file" accept="application/pdf" onChange={handleDirectPdfUpload} className="hidden" /></label>
+                <label className="px-3 py-1.5 rounded-xl bg-kh-accent/15 text-kh-accent text-[11px] font-black cursor-pointer inline-flex items-center gap-1"><FileUp className="w-3.5 h-3.5" /><span>{uploadingPdf ? '⏳ جاري الرفع...' : 'رفع مباشر (≤ 4 MB)'}</span><input type="file" accept="application/pdf" onChange={handleDirectPdfUpload} className="hidden" /></label>
               </div>
             </div>
             {fPdfLabel && <div className="text-[11px] font-black text-emerald-400">{fPdfLabel}</div>}

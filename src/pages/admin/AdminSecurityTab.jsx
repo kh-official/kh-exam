@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { ShieldCheck, KeyRound, Fingerprint, Smartphone, Lock, CheckCircle2, AlertCircle, RotateCcw } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Download, Upload, Bell, ShieldCheck, KeyRound, Fingerprint, Smartphone, Lock, CheckCircle2, AlertCircle, RotateCcw } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import Modal from '../../components/common/Modal';
 import { sha256, checkPasswordStrength, registerWebAuthnBiometric } from '../../utils/crypto';
@@ -31,7 +31,63 @@ export default function AdminSecurityTab() {
   const [busyKey, setBusyKey] = useState('');
 
   if (!isSuperAdmin) {
-    return (
+    const [autoBackupDate, setAutoBackupDate] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('kh_exam_auto_backup_latest') || 'null')?.savedAt || ''; } catch { return ''; }
+  });
+
+  useEffect(() => {
+    if (!isSuperAdmin || !state?.config) return;
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      const cur = JSON.parse(localStorage.getItem('kh_exam_auto_backup_latest') || 'null');
+      const curCount = Object.keys(cur?.data?.users || {}).length;
+      const nowCount = Object.keys(state.users || {}).length;
+      if (!cur || (cur.savedAt || '').slice(0, 10) !== today || nowCount > curCount) {
+        const snap = { savedAt: new Date().toISOString(), data: state };
+        localStorage.setItem('kh_exam_auto_backup_latest', JSON.stringify(snap));
+        setAutoBackupDate(snap.savedAt);
+      }
+    } catch {}
+  }, [isSuperAdmin, state]);
+
+  const exportFullBackup = () => {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `kh_exam_backup_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    showToast('تم تحميل النسخة الاحتياطية الكاملة (JSON) ✓', 'success');
+  };
+
+  const importFullBackup = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || '{}'));
+        if (!parsed.config || !parsed.subjects) throw new Error('Invalid backup');
+        updateState(() => parsed, { immediate: true });
+        showToast('تم استعادة النسخة الاحتياطية بالكامل بنجاح ✓', 'success');
+      } catch {
+        showToast('ملف النسخة الاحتياطية غير صالح', 'error');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const restoreAutoBackup = () => {
+    try {
+      const snap = JSON.parse(localStorage.getItem('kh_exam_auto_backup_latest') || 'null');
+      if (!snap?.data?.config) return showToast('لا توجد نسخة تلقائية محفوظة بعد', 'warning');
+      updateState(() => snap.data, { immediate: true });
+      showToast('تمت استعادة آخر نسخة احتياطية تلقائية بنجاح ✓', 'success');
+    } catch {
+      showToast('تعذر قراءة النسخة التلقائية', 'error');
+    }
+  };
+
+  return (
       <div className="glass-card rounded-3xl p-8 text-center text-sm font-black text-rose-400">
         🔒 هذا القسم حصري للإدارة الرئيسية (KH) فقط.
       </div>
@@ -301,6 +357,46 @@ export default function AdminSecurityTab() {
             ))}
           </div>
         )}
+      </div>
+
+      {/* Admin Phone Push Notifications Toggle */}
+      {phoneNotifPerm !== 'unsupported' && (
+        <div className="glass-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-3 border border-kh-accent/35">
+          <div>
+            <h3 className="font-black text-sm flex items-center gap-1.5"><Bell className="w-4 h-4 text-kh-accent" /><span>🔔 إشعارات هاتف الأدمن (الرسائل المباشرة وطلبات الدخول)</span></h3>
+            <p className="text-xs font-bold text-slate-400 mt-0.5">فعّلها لتصلك تنبيهات فورية على موبايلك عند مراسلة أي طالب لك حتى لو التطبيق مقفول — ويمكنك إيقافها أو تشغيلها في أي وقت.</p>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              const res = await togglePhoneNotifications();
+              if (res === 'granted') showToast('تم تشغيل إشعارات هاتف الأدمن بنجاح 🔔✓', 'success');
+              else if (res === 'disabled') showToast('تم إيقاف إشعارات هاتف الأدمن 🔕', 'info');
+              else if (res === 'denied') showToast('يرجى السماح بالإشعارات من إعدادات المتصفح', 'warning');
+            }}
+            className={`px-4 py-2.5 rounded-xl text-xs font-black transition ${phoneNotifEnabled ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-kh-accent text-[#0c171b]'}`}
+          >
+            {phoneNotifEnabled ? '🔔 شغّالة على هذا الجهاز (اضغط للإيقاف)' : '🔕 تفعيل إشعارات هاتف الأدمن'}
+          </button>
+        </div>
+      )}
+
+      {/* Full JSON Backup & Auto-Backup Restore (Moved to Security & Protection Tab) */}
+      <div className="glass-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-3 border border-amber-500/30">
+        <div>
+          <h3 className="font-black text-sm">💾 النسخ الاحتياطي والاستعادة الكاملة (JSON)</h3>
+          <p className="text-xs font-bold text-slate-400 mt-0.5">احتفظ بنسخة كاملة من كل المواد والامتحانات والطلاب — ويتم حفظ نسخة أمان تلقائية يومياً{autoBackupDate ? ` (آخر نسخة تلقائية: ${formatArabicDate(autoBackupDate)})` : ''}.</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={exportFullBackup} className="px-4 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black inline-flex items-center gap-1.5">
+            <Download className="w-4 h-4" /><span>تحميل نسخة احتياطية</span>
+          </button>
+          <label className="px-4 py-2.5 rounded-xl bg-amber-500/15 text-kh-gold text-xs font-black cursor-pointer inline-flex items-center gap-1.5">
+            <Upload className="w-4 h-4" /><span>استعادة من ملف JSON</span>
+            <input type="file" accept=".json,application/json" onChange={importFullBackup} className="hidden" />
+          </label>
+          {autoBackupDate && <button type="button" onClick={restoreAutoBackup} className="px-4 py-2.5 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/35 text-xs font-black">استعادة آخر نسخة تلقائية ↻</button>}
+        </div>
       </div>
 
       {/* PIN Setup Modal */}

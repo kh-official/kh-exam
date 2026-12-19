@@ -7,7 +7,7 @@ import { sha256, gen6DigitCode, validateFullName, checkPasswordStrength, registe
 import { STUDENT_GROUP_OPTIONS, SECTION_NUMBERS } from '../utils/scheduleHelpers';
 
 export default function ProfilePage() {
-  const { state, updateState, currentUser, currentUserKey, activeTerm, startExam, showToast, phoneNotifPerm, requestPhoneNotifications } = useApp();
+  const { state, updateState, currentUser, currentUserKey, activeTerm, startExam, showToast, phoneNotifPerm, phoneNotifEnabled, togglePhoneNotifications } = useApp();
   const [newName, setNewName] = useState(currentUser?.fullName || '');
   const [oldPw, setOldPw] = useState('');
   const [newPw, setNewPw] = useState('');
@@ -202,13 +202,14 @@ export default function ProfilePage() {
               <button
                 type="button"
                 onClick={async () => {
-                  const res = await requestPhoneNotifications();
-                  if (res === 'granted') showToast('تم تفعيل إشعارات الهاتف بنجاح 🔔✓', 'success');
+                  const res = await togglePhoneNotifications();
+                  if (res === 'granted') showToast('تم تشغيل إشعارات الهاتف بنجاح 🔔✓', 'success');
+                  else if (res === 'disabled') showToast('تم إيقاف إشعارات الهاتف على هذا الجهاز 🔕', 'info');
                   else if (res === 'denied') showToast('يرجى السماح بالإشعارات من إعدادات المتصفح', 'warning');
                 }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-black inline-flex items-center gap-1 ${phoneNotifPerm === 'granted' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-kh-gold'}`}
+                className={`px-3.5 py-2 rounded-xl text-xs font-black inline-flex items-center gap-1 ${phoneNotifEnabled ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-kh-gold'}`}
               >
-                <span>{phoneNotifPerm === 'granted' ? '🔔 إشعارات الهاتف مفعّلة ✓' : '🔔 تفعيل إشعارات الهاتف'}</span>
+                <span>{phoneNotifEnabled ? '🔔 إشعارات الهاتف: شغّالة (إيقاف)' : '🔕 تفعيل إشعارات الهاتف'}</span>
               </button>
             )}
           </div>

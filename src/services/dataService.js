@@ -746,6 +746,7 @@ function mergeStateBeforeCloudPush(remoteData, localPayload) {
 export function sendNativePhoneNotification(title, body) {
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
+  try { if (localStorage.getItem('kh_phone_notif_enabled') === '0') return; } catch {}
   try {
     if (navigator.serviceWorker?.controller) {
       navigator.serviceWorker.ready
@@ -903,5 +904,14 @@ export function triggerClosedAppWebPush({ title, body, targetUserKey = '', exclu
     supabase.functions.invoke('send-push', {
       body: { title, body, targetUserKey, excludeUserKey, groupId }
     }).catch(() => {});
+  } catch {}
+}
+
+export async function unsubscribeDeviceFromWebPush() {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window)) return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) await sub.unsubscribe();
   } catch {}
 }

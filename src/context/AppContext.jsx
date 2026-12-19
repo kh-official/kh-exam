@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   loadLocalState, saveLocalState, loadSessionUserKey, saveSessionUserKey,
-  syncFromSupabase, checkCloudRevAndSync, pushStateToSupabase, pushNotificationToSupabase, pushAttemptToSupabase, isCloudPushBusy, holdIncomingSync, setLiveBroadcastChannel, broadcastLiveSignal, purgeUserFromStateObj, purgeUserFromAutoBackup, subscribeCloudSyncState, sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic, subscribeDeviceToWebPush, triggerClosedAppWebPush
+  syncFromSupabase, checkCloudRevAndSync, pushStateToSupabase, pushNotificationToSupabase, pushAttemptToSupabase, isCloudPushBusy, holdIncomingSync, setLiveBroadcastChannel, broadcastLiveSignal, purgeUserFromStateObj, purgeUserFromAutoBackup, subscribeCloudSyncState, sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic, subscribeDeviceToWebPush, unsubscribeDeviceFromWebPush, triggerClosedAppWebPush
 } from '../services/dataService';
 import { isSupabaseConfigured, supabase } from '../services/supabaseClient';
 import { uid } from '../utils/crypto';
@@ -95,6 +95,14 @@ export function AppProvider({ children }) {
   const [cloudMode, setCloudMode] = useState(isSupabaseConfigured ? 'supabase' : 'local');
   const [cloudSyncStatus, setCloudSyncStatus] = useState('idle');
   const [phoneNotifPerm, setPhoneNotifPerm] = useState(() => (typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'));
+  const [phoneNotifEnabled, setPhoneNotifEnabled] = useState(() => {
+    try {
+      const saved = localStorage.getItem('kh_phone_notif_enabled');
+      if (saved === '0') return false;
+      if (saved === '1') return typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted';
+      return typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted';
+    } catch { return false; }
+  });
   const [mutedChatGroups, setMutedChatGroups] = useState(() => {
     try { return JSON.parse(localStorage.getItem('kh_muted_chat_groups') || '{}'); } catch { return {}; }
   });
@@ -116,6 +124,8 @@ export function AppProvider({ children }) {
       const perm = await Notification.requestPermission();
       setPhoneNotifPerm(perm);
       if (perm === 'granted') {
+        try { localStorage.setItem('kh_phone_notif_enabled', '1'); } catch {}
+        setPhoneNotifEnabled(true);
         const me = loadSessionUserKey();
         let muted = {};
         try { muted = JSON.parse(localStorage.getItem('kh_muted_chat_groups') || '{}'); } catch {}
@@ -127,6 +137,16 @@ export function AppProvider({ children }) {
       return 'denied';
     }
   }, []);
+
+  const togglePhoneNotifications = useCallback(async () => {
+    if (phoneNotifEnabled) {
+      try { localStorage.setItem('kh_phone_notif_enabled', '0'); } catch {}
+      setPhoneNotifEnabled(false);
+      await unsubscribeDeviceFromWebPush();
+      return 'disabled';
+    }
+    return await requestPhoneNotifications();
+  }, [phoneNotifEnabled, requestPhoneNotifications]);
   useEffect(() => subscribeCloudSyncState(setCloudSyncStatus), []);
 
   useEffect(() => {
@@ -793,7 +813,7 @@ export function AppProvider({ children }) {
     view, setView, activeSubjectId, setActiveSubjectId, activeLessonId, setActiveLessonId,
     activeExamSession, setActiveExamSession, adminTab, setAdminTab, returnTarget, goBackFromPreview,
     darkMode, setDarkMode, notifOpen, setNotifOpen, sidebarOpen, setSidebarOpen,
-    toast, showToast, cloudMode, cloudSyncStatus, v5ShieldActive, phoneNotifPerm, requestPhoneNotifications, mutedChatGroups, toggleMuteChatGroup,
+    toast, showToast, cloudMode, cloudSyncStatus, v5ShieldActive, phoneNotifPerm, phoneNotifEnabled, requestPhoneNotifications, togglePhoneNotifications, mutedChatGroups, toggleMuteChatGroup,
     login, logout, addNotification, updateLinkedNotification,
     isLessonCompleted, isExamUnlockedByLesson, isExamVisibleToStudent,
     markLessonCompleted, saveLessonLastPage, recordExamAttempt,

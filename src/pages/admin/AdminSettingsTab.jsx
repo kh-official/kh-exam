@@ -203,23 +203,7 @@ export default function AdminSettingsTab() {
         <button type="submit" className="px-6 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">حفظ النصوص والإعدادات ✓</button>
       </form>
 
-      {/* Full JSON Backup & Restore */}
-      <div className="glass-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="font-black text-sm">💾 النسخ الاحتياطي والاستعادة الكاملة (JSON)</h3>
-          <p className="text-xs font-bold text-slate-400">احتفظ بنسخة كاملة من كل المواد والامتحانات والطلاب — ويتم حفظ نسخة أمان تلقائية يومياً{autoBackupDate ? ` (آخر نسخة تلقائية: ${formatArabicDate(autoBackupDate)})` : ""}.</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={exportFullBackup} className="px-4 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black inline-flex items-center gap-1.5">
-            <Download className="w-4 h-4" /><span>تحميل نسخة احتياطية</span>
-          </button>
-          <label className="px-4 py-2.5 rounded-xl bg-amber-500/15 text-kh-gold text-xs font-black cursor-pointer inline-flex items-center gap-1.5">
-            <Upload className="w-4 h-4" /><span>استعادة من ملف JSON</span>
-            <input type="file" accept=".json,application/json" onChange={importFullBackup} className="hidden" />
-          </label>
-          {autoBackupDate && <button type="button" onClick={restoreAutoBackup} className="px-4 py-2.5 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/35 text-xs font-black">استعادة آخر نسخة تلقائية ↻</button>}
-        </div>
-      </div>
+
 
       {/* Audit Log */}
       <div className="glass-card rounded-3xl p-5 space-y-3">
