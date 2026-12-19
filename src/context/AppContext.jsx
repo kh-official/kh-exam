@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   loadLocalState, saveLocalState, loadSessionUserKey, saveSessionUserKey,
-  syncFromSupabase, checkCloudRevAndSync, pushStateToSupabase, pushNotificationToSupabase, pushAttemptToSupabase, isCloudPushBusy, holdIncomingSync, setLiveBroadcastChannel, broadcastLiveSignal, purgeUserFromStateObj, purgeUserFromAutoBackup, subscribeCloudSyncState, sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic
+  syncFromSupabase, checkCloudRevAndSync, pushStateToSupabase, pushNotificationToSupabase, pushAttemptToSupabase, isCloudPushBusy, holdIncomingSync, setLiveBroadcastChannel, broadcastLiveSignal, purgeUserFromStateObj, purgeUserFromAutoBackup, subscribeCloudSyncState, sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic, subscribeDeviceToWebPush, triggerClosedAppWebPush
 } from '../services/dataService';
 import { isSupabaseConfigured, supabase } from '../services/supabaseClient';
 import { uid } from '../utils/crypto';
@@ -104,6 +104,8 @@ export function AppProvider({ children }) {
     setMutedChatGroups((prev) => {
       const next = { ...prev, [gid]: !prev[gid] };
       try { localStorage.setItem('kh_muted_chat_groups', JSON.stringify(next)); } catch {}
+      const me = loadSessionUserKey();
+      if (me && typeof Notification !== 'undefined' && Notification.permission === 'granted') subscribeDeviceToWebPush(me, next);
       return next;
     });
   }, []);
@@ -114,7 +116,11 @@ export function AppProvider({ children }) {
       const perm = await Notification.requestPermission();
       setPhoneNotifPerm(perm);
       if (perm === 'granted') {
-        sendNativePhoneNotification('KH EXAM ✓', 'تم تفعيل إشعارات الهاتف بنجاح — ستصلك تنبيهات الشروحات والامتحانات والجداول فور نزولها!');
+        const me = loadSessionUserKey();
+        let muted = {};
+        try { muted = JSON.parse(localStorage.getItem('kh_muted_chat_groups') || '{}'); } catch {}
+        if (me) subscribeDeviceToWebPush(me, muted);
+        sendNativePhoneNotification('KH EXAM ✓', 'تم تفعيل إشعارات الهاتف الكاملة بنجاح (حتى والتطبيق مقفول)!');
       }
       return perm;
     } catch {
@@ -635,6 +641,7 @@ export function AppProvider({ children }) {
     }), { immediate: true });
     broadcastLiveSignal('notif', notif);
     pushNotificationToSupabase(notif);
+    triggerClosedAppWebPush({ title: notif.title, body: notif.message, targetUserKey: notif.targetUserKey || '', excludeUserKey: loadSessionUserKey() || '' });
   }, [updateState]);
 
   const updateLinkedNotification = useCallback((refId, patch = {}) => {

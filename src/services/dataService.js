@@ -861,3 +861,47 @@ export async function v5SendChatAtomic(userKey, roomType, roomId, msg, thread = 
   } catch {}
   return null;
 }
+
+const KH_VAPID_PUBLIC_KEY = 'BEO40WnHVl6UdNv9esRlGrC2Aj-5vWQBMYEujURQdLlClhZTxdkGLSZT9e4S5CzTmcPghQv4uSL59uJnRUDVNgg';
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(base64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+export async function subscribeDeviceToWebPush(userKey, mutedGroups = {}) {
+  if (!isSupabaseConfigured || !supabase || !userKey) return false;
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window)) return false;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(KH_VAPID_PUBLIC_KEY)
+      });
+    }
+    const subJson = sub.toJSON ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
+    await supabase.rpc('kh_v5_save_push_sub', {
+      p_user_key: String(userKey).toLowerCase(),
+      p_subscription: subJson,
+      p_muted_groups: mutedGroups || {}
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function triggerClosedAppWebPush({ title, body, targetUserKey = '', excludeUserKey = '', groupId = '' }) {
+  if (!isSupabaseConfigured || !supabase) return;
+  try {
+    supabase.functions.invoke('send-push', {
+      body: { title, body, targetUserKey, excludeUserKey, groupId }
+    }).catch(() => {});
+  } catch {}
+}
