@@ -1,4 +1,5 @@
 import { broadcastLiveSignal } from '../../services/dataService';
+import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
 import React, { useState } from 'react';
 import { Plus, Trash2, Eye, FolderOpen, FileUp, Pencil } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
@@ -19,6 +20,7 @@ export default function AdminLessonsTab() {
   const [fTitle, setFTitle] = useState('');
   const [fPdfUrl, setFPdfUrl] = useState('');
   const [fPdfLabel, setFPdfLabel] = useState('');
+  const [uploadingPdf, setUploadingPdf] = useState(false);
   const [fText, setFText] = useState('');
   const [fLinkedIds, setFLinkedIds] = useState([]);
   const [fRequireGate, setFRequireGate] = useState(false);
@@ -68,16 +70,77 @@ export default function AdminLessonsTab() {
     } finally { setGhLoading(false); }
   };
 
-  const handleDirectPdfUpload = (e) => {
+  const toCleanEnglishSlug = (txt, fallback = 'item') => {
+    const map = {
+      'القانون التجاري': 'commercial_law', 'محاسبة التكاليف': 'cost_accounting', 'مبادئ محاسبة التكاليف': 'cost_accounting',
+      'التسويق': 'marketing', 'مبادئ التسويق': 'marketing', 'الاقتصاد الجزئي': 'microeconomics', 'مبادئ الاقتصاد الجزئي': 'microeconomics',
+      'اللوجستيات': 'logistics_supply_chain', 'إدارة اللوجستيات وسلاسل الإمداد': 'logistics_supply_chain',
+      'محاسبة': 'accounting', 'إدارة أعمال': 'business'
+    };
+    const raw = String(txt || '').trim();
+    if (map[raw]) return map[raw];
+    const ascii = raw.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    return ascii || fallback;
+  };
+
+  const buildOrganizedPdfPath = (fileName) => {
+    const termMap = {
+      y1_t1: 'year1_term1', y1_t2: 'year1_term2', y2_t1: 'year2_term1', y2_t2: 'year2_term2',
+      y3_t1: 'year3_term1', y3_t2: 'year3_term2', y4_t1: 'year4_term1', y4_t2: 'year4_term2'
+    };
+    const termFolder = termMap[activeTerm?.id] || toCleanEnglishSlug(activeTerm?.id, 'term');
+    const subObj = scopedSubjects.find((s) => s.id === fSub);
+    const subFolder = toCleanEnglishSlug(subObj?.name, subObj?.id || 'subject');
+    const chapFolder = toCleanEnglishSlug(fChap, 'general');
+    const baseClean = toCleanEnglishSlug(String(fileName || '').replace(/\.pdf$/i, ''), `les_${Date.now().toString(36)}`);
+    const trackPrefix = activeTerm?.hasTracks ? `${subObj?.track === 'business' ? 'business' : 'accounting'}/` : '';
+    return `public/pdfs/${termFolder}/${trackPrefix}${subFolder}/${chapFolder}/${baseClean}_${Date.now().toString(36).slice(-4)}.pdf`;
+  };
+
+  const handleDirectPdfUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 2.5 * 1024 * 1024) return showToast('حجم الملف أكبر من 2.5 MB — ارفعه في مجلد public/pdfs/ واختره من زر GitHub', 'warning');
-    const reader = new FileReader();
-    reader.onload = () => {
-      setFPdfUrl(String(reader.result || ''));
-      setFPdfLabel(`✅ ملف مرفوع: ${file.name} (${Math.round(file.size / 1024)} KB)`);
-    };
-    reader.readAsDataURL(file);
+    if (!/\.pdf$/i.test(file.name)) return showToast('يرجى اختيار ملف بصيغة PDF فقط', 'warning');
+    if (file.size > 15 * 1024 * 1024) {
+      return showToast('⛔ الحد الأقصى لحجم ملف الـ PDF هو 15 ميجابايت — يرجى ضغط الملف أولاً ثم إعادة الرفع', 'error');
+    }
+    setUploadingPdf(true);
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      const base64Body = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      const targetPath = buildOrganizedPdfPath(file.name);
+
+      // Try 1-Click Cloud Upload to GitHub + instant jsDelivr CDN via Supabase Edge Function
+      if (isSupabaseConfigured && supabase) {
+        try {
+          const { data, error } = await supabase.functions.invoke('upload-pdf', {
+            body: { path: targetPath, contentBase64: base64Body, message: `Upload KH EXAM PDF: ${targetPath}` }
+          });
+          if (!error && data?.ok && data?.url) {
+            setFPdfUrl(data.url);
+            setFPdfLabel(`✅ مرفوع على GitHub CDN (${(file.size / (1024 * 1024)).toFixed(2)} MB) • ${targetPath}`);
+            showToast('تم رفع ملف الـ PDF تلقائياً إلى GitHub وتجهيز رابطه الفوري ✓', 'success');
+            return;
+          }
+        } catch {}
+      }
+
+      // Safe fallback if Edge Function isn't deployed yet
+      if (file.size <= 2.5 * 1024 * 1024) {
+        setFPdfUrl(dataUrl);
+        setFPdfLabel(`✅ ملف مرفوع محلياً: ${file.name} (${Math.round(file.size / 1024)} KB)`);
+        showToast('تم إرفاق الملف بنجاح (لتفعيل الرفع السحابي حتى 15 MB فعّل دالة upload-pdf على Supabase)', 'info');
+      } else {
+        showToast(`حجم الملف ${(file.size / (1024 * 1024)).toFixed(1)} MB — فعّل دالة upload-pdf على Supabase للرفع المباشر حتى 15 MB أو ارفعه يدوياً في ${targetPath}`, 'warning');
+      }
+    } finally {
+      setUploadingPdf(false);
+    }
   };
 
   const handleSaveLesson = (e) => {
@@ -128,8 +191,10 @@ export default function AdminLessonsTab() {
   };
 
   const formSubObj = scopedSubjects.find((s) => s.id === fSub);
-  const allSubExams = (state.exams || []).filter((e) => e.subjectId === fSub);
-  const cascadedExams = (!fChap || showAllSubExams) ? allSubExams : allSubExams.filter((e) => (e.chapters || []).includes(fChap));
+  const allSubExams = (state.exams || []).filter(
+    (e) => e.subjectId === fSub && e.category !== 'exam' && Array.isArray(e.chapters) && e.chapters.length === 1
+  );
+  const cascadedExams = !fChap ? allSubExams : allSubExams.filter((e) => e.chapters[0] === fChap);
 
   return (
     <div className="space-y-4">

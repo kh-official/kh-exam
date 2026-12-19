@@ -18,6 +18,9 @@ const PERM_LABELS = [
 export default function AdminUsersTab() {
   const { state, updateState, isSuperAdmin, activeTerm, activeTermSubjects, showToast } = useApp();
   const [filter, setFilter] = useState('student');
+  const [searchQ, setSearchQ] = useState('');
+  const [groupFilter, setGroupFilter] = useState('all');
+  const [sectionFilter, setSectionFilter] = useState('all');
   const [newName, setNewName] = useState('');
   const [newUser, setNewUser] = useState('');
   const [newPw, setNewPw] = useState('');
@@ -66,10 +69,27 @@ export default function AdminUsersTab() {
     showToast(nextVal ? '🚧 تم تفعيل وضع الصيانة فوراً (الطلاب يرون شاشة الصيانة الآن)' : '✅ تم إيقاف وضع الصيانة وعادت المنصة للعمل فوراً', 'info');
   };
 
+  const allStudents = Object.values(state.users || {}).filter((u) => u && u.role === 'student');
+  const groupCounts = {
+    all: allStudents.length,
+    A: allStudents.filter((u) => u.termSections?.[activeTerm?.id]?.group === 'A').length,
+    B: allStudents.filter((u) => u.termSections?.[activeTerm?.id]?.group === 'B').length,
+    C: allStudents.filter((u) => u.termSections?.[activeTerm?.id]?.group === 'C').length,
+  };
   const users = Object.values(state.users || {}).filter((u) => {
-    if (u.role === 'super_admin') return false;
-    if (filter === 'all') return true;
-    return u.role === filter;
+    if (!u || u.role === 'super_admin') return false;
+    if (filter !== 'all' && u.role !== filter) return false;
+    if (filter === 'student' || u.role === 'student') {
+      const sel = u.termSections?.[activeTerm?.id];
+      if (groupFilter !== 'all' && sel?.group !== groupFilter) return false;
+      if (sectionFilter !== 'all' && String(sel?.section || '') !== String(sectionFilter)) return false;
+    }
+    const q = searchQ.trim().toLowerCase();
+    if (q) {
+      const hay = `${u.fullName || ''} ${u.username || ''} ${u.studentId || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
   });
 
   const handleCreateAccount = async (e) => {
@@ -343,10 +363,46 @@ export default function AdminUsersTab() {
         </form>
       )}
 
-      <div className="flex gap-2">
-        <button type="button" onClick={() => setFilter('student')} className={`px-3.5 py-2 rounded-xl text-xs font-black ${filter === 'student' ? 'bg-kh-accent text-[#0c171b]' : 'glass-card text-slate-400'}`}>الطلاب 🎓</button>
-        <button type="button" onClick={() => setFilter('sub_admin')} className={`px-3.5 py-2 rounded-xl text-xs font-black ${filter === 'sub_admin' ? 'bg-kh-gold text-[#0c171b]' : 'glass-card text-slate-400'}`}>الأدمن الفرعيون 🛡️</button>
-        <button type="button" onClick={() => setFilter('all')} className={`px-3.5 py-2 rounded-xl text-xs font-black ${filter === 'all' ? 'bg-slate-200 dark:bg-[#192d35]' : 'glass-card text-slate-400'}`}>الكل</button>
+      <div className="glass-card rounded-2xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => setFilter('student')} className={`px-3.5 py-2 rounded-xl text-xs font-black ${filter === 'student' ? 'bg-kh-accent text-[#0c171b]' : 'glass-card text-slate-400'}`}>الطلاب 🎓 ({groupCounts.all})</button>
+            <button type="button" onClick={() => { setFilter('sub_admin'); setGroupFilter('all'); setSectionFilter('all'); }} className={`px-3.5 py-2 rounded-xl text-xs font-black ${filter === 'sub_admin' ? 'bg-kh-gold text-[#0c171b]' : 'glass-card text-slate-400'}`}>الأدمن الفرعيون 🛡️</button>
+            <button type="button" onClick={() => setFilter('all')} className={`px-3.5 py-2 rounded-xl text-xs font-black ${filter === 'all' ? 'bg-slate-200 dark:bg-[#192d35]' : 'glass-card text-slate-400'}`}>الكل</button>
+          </div>
+          <input
+            value={searchQ}
+            onChange={(e) => setSearchQ(e.target.value)}
+            placeholder="🔍 بحث فوري بالاسم أو @username أو كود ST..."
+            className="flex-1 min-w-[210px] px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold outline-none focus:border-kh-accent"
+          />
+        </div>
+        {filter !== 'sub_admin' && (
+          <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-200 dark:border-[#213840]">
+            <span className="text-[11px] font-black text-slate-400">المجموعة:</span>
+            {['all', 'A', 'B', 'C'].map((g) => (
+              <button
+                key={g}
+                type="button"
+                onClick={() => setGroupFilter(g)}
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-black ${groupFilter === g ? 'bg-kh-gold text-[#0c171b]' : 'bg-slate-100 dark:bg-[#0d181c] text-slate-300 border border-slate-200 dark:border-[#243d46]'}`}
+              >
+                {g === 'all' ? `كل المجموعات (${groupCounts.all})` : `مجموعة ${g} (${groupCounts[g]})`}
+              </button>
+            ))}
+            <select
+              value={sectionFilter}
+              onChange={(e) => setSectionFilter(e.target.value)}
+              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-[11px] font-black text-kh-accent"
+            >
+              <option value="all">كل السكاشن (اختياري)</option>
+              {SECTION_NUMBERS.map((n) => <option key={n} value={n}>سكشن {n}</option>)}
+            </select>
+            {(searchQ || groupFilter !== 'all' || sectionFilter !== 'all') && (
+              <button type="button" onClick={() => { setSearchQ(''); setGroupFilter('all'); setSectionFilter('all'); }} className="text-[11px] font-black text-rose-400 hover:underline px-2">مسح الفلتر ✕</button>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="space-y-2.5">

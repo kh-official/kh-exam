@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   loadLocalState, saveLocalState, loadSessionUserKey, saveSessionUserKey,
-  syncFromSupabase, checkCloudRevAndSync, pushStateToSupabase, pushNotificationToSupabase, pushAttemptToSupabase, isCloudPushBusy, holdIncomingSync, setLiveBroadcastChannel, broadcastLiveSignal, purgeUserFromStateObj, purgeUserFromAutoBackup, subscribeCloudSyncState
+  syncFromSupabase, checkCloudRevAndSync, pushStateToSupabase, pushNotificationToSupabase, pushAttemptToSupabase, isCloudPushBusy, holdIncomingSync, setLiveBroadcastChannel, broadcastLiveSignal, purgeUserFromStateObj, purgeUserFromAutoBackup, subscribeCloudSyncState, sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic
 } from '../services/dataService';
 import { isSupabaseConfigured, supabase } from '../services/supabaseClient';
 import { uid } from '../utils/crypto';
@@ -94,7 +94,34 @@ export function AppProvider({ children }) {
   const [toast, setToast] = useState(null);
   const [cloudMode, setCloudMode] = useState(isSupabaseConfigured ? 'supabase' : 'local');
   const [cloudSyncStatus, setCloudSyncStatus] = useState('idle');
-  useEffect(() => subscribeCloudSyncState(setCloudSyncStatus), []);
+  const [phoneNotifPerm, setPhoneNotifPerm] = useState(() => (typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'));
+  const [mutedChatGroups, setMutedChatGroups] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('kh_muted_chat_groups') || '{}'); } catch { return {}; }
+  });
+
+  const toggleMuteChatGroup = useCallback((gid) => {
+    if (!gid) return;
+    setMutedChatGroups((prev) => {
+      const next = { ...prev, [gid]: !prev[gid] };
+      try { localStorage.setItem('kh_muted_chat_groups', JSON.stringify(next)); } catch {}
+      return next;
+    });
+  }, []);
+
+  const requestPhoneNotifications = useCallback(async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+    try {
+      const perm = await Notification.requestPermission();
+      setPhoneNotifPerm(perm);
+      if (perm === 'granted') {
+        sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic('KH EXAM ✓', 'تم تفعيل إشعارات الهاتف بنجاح — ستصلك تنبيهات الشروحات والامتحانات والجداول فور نزولها!');
+      }
+      return perm;
+    } catch {
+      return 'denied';
+    }
+  }, []);
+  useEffect(() => subscribeCloudSyncState, sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic(setCloudSyncStatus), []);
 
   useEffect(() => {
     try {
@@ -121,8 +148,11 @@ export function AppProvider({ children }) {
   }, []);
 
   // Initial Supabase sync + Realtime + smart rev polling (strictly respects push lock)
+  const [v5ShieldActive, setV5ShieldActive] = useState(false);
+  useEffect(() => subscribeV5Shield(setV5ShieldActive), []);
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
+    checkV5ShieldHealth();
     syncFromSupabase(stateRef.current, true).then(({ synced, state: next }) => {
       if (synced) {
         stateRef.current = next;
@@ -170,8 +200,13 @@ export function AppProvider({ children }) {
           const toastMsg = key === 'groupMsgs'
             ? `💬 ${msg.senderName} في جروب «${locLabel}»`
             : `💬 رسالة جديدة من ${msg.senderName} (${locLabel})`;
-          setToast({ message: toastMsg, type: 'info', id: Date.now() });
-          setTimeout(() => setToast((t) => (t && t.message === toastMsg ? null : t)), 4000);
+          let isMuted = false;
+          try { isMuted = Boolean(key === 'groupMsgs' && JSON.parse(localStorage.getItem('kh_muted_chat_groups') || '{}')[roomId]); } catch {}
+          if (!isMuted) {
+            setToast({ message: toastMsg, type: 'info', id: Date.now() });
+            setTimeout(() => setToast((t) => (t && t.message === toastMsg ? null : t)), 4000);
+            sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic(toastMsg, (msg.text || '').slice(0, 120));
+          }
         }
       })
       .on('broadcast', { event: 'notif' }, ({ payload }) => {
@@ -182,6 +217,10 @@ export function AppProvider({ children }) {
         stateRef.current = next;
         setState(next);
         saveLocalState(next);
+        const me = loadSessionUserKey();
+        if (!payload.targetUserKey || payload.targetUserKey === me) {
+          sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic(payload.title || 'إشعار جديد — KH EXAM', payload.message || '');
+        }
       })
       .on('broadcast', { event: 'notif_update' }, ({ payload }) => {
         if (!payload?.refId) return;
@@ -390,7 +429,7 @@ export function AppProvider({ children }) {
       .on('broadcast', { event: 'user_del' }, ({ payload }) => {
         if (!payload?.userKey) return;
         const next = purgeUserFromStateObj(stateRef.current, payload.userKey, payload.deletedAt || Date.now());
-        purgeUserFromAutoBackup, subscribeCloudSyncState(payload.userKey);
+        purgeUserFromAutoBackup, subscribeCloudSyncState, sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic(payload.userKey);
         try { localStorage.removeItem(`kh_bio_${payload.userKey}`); } catch {}
         holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
         if (loadSessionUserKey() === payload.userKey) {
@@ -676,6 +715,7 @@ export function AppProvider({ children }) {
       };
     }, { immediate: true });
     pushAttemptToSupabase(att);
+    v5SubmitAttemptAtomic(att.userKey, att, stateRef.current?.mistakes?.[att.userKey] || null);
   }, [updateState]);
 
   const visibleNotifications = useMemo(() => {
@@ -746,7 +786,7 @@ export function AppProvider({ children }) {
     view, setView, activeSubjectId, setActiveSubjectId, activeLessonId, setActiveLessonId,
     activeExamSession, setActiveExamSession, adminTab, setAdminTab, returnTarget, goBackFromPreview,
     darkMode, setDarkMode, notifOpen, setNotifOpen, sidebarOpen, setSidebarOpen,
-    toast, showToast, cloudMode, cloudSyncStatus,
+    toast, showToast, cloudMode, cloudSyncStatus, v5ShieldActive, phoneNotifPerm, requestPhoneNotifications, mutedChatGroups, toggleMuteChatGroup,
     login, logout, addNotification, updateLinkedNotification,
     isLessonCompleted, isExamUnlockedByLesson, isExamVisibleToStudent,
     markLessonCompleted, saveLessonLastPage, recordExamAttempt,

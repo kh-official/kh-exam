@@ -169,7 +169,22 @@ export default function ChatPage() {
         <Watermark />
         <div className="relative z-10 p-4 border-b border-slate-200 dark:border-[#213840] flex items-center justify-between gap-2">
           <div className="font-black text-sm truncate">{title} {locked && <span className="text-xs text-amber-400">🔒 مغلق</span>}</div>
-          <button type="button" onClick={onBack} className="px-3 py-1 rounded-lg bg-slate-100 dark:bg-[#192d35] text-xs font-black shrink-0">رجوع</button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {roomType === 'group' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const wasMuted = Boolean(mutedChatGroups?.[roomId]);
+                  toggleMuteChatGroup(roomId);
+                  showToast(wasMuted ? 'تم تفعيل إشعارات الجروب 🔔' : 'تم كتم إشعارات هذا الجروب 🔕', 'info');
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-black ${mutedChatGroups?.[roomId] ? 'bg-amber-500/20 text-kh-gold border border-amber-500/35' : 'bg-slate-100 dark:bg-[#192d35] text-slate-300'}`}
+              >
+                {mutedChatGroups?.[roomId] ? '🔕 مكتوم' : '🔔 كتم'}
+              </button>
+            )}
+            <button type="button" onClick={onBack} className="px-3 py-1 rounded-lg bg-slate-100 dark:bg-[#192d35] text-xs font-black shrink-0">رجوع</button>
+          </div>
         </div>
         <div className="relative z-10 flex-1 overflow-y-auto custom-scroll p-4 space-y-2.5">
           {!msgs.length ? (

@@ -44,10 +44,10 @@ export default function HomePage() {
       .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
   }, [state.lecturesSchedule, activeTerm, todayDay, currentUser, todayAcademicStatus.paused]);
 
-  // Today's Study Plan
+  // Today's Study Plan (strictly ignores future scheduled plans until their date arrives!)
   const todayPlan = useMemo(() => {
-    const plans = (state.dailyStudyPlans || []).filter((p) => p.termId === activeTerm?.id);
-    return plans.find((p) => p.planDate === todayIso) || plans[0] || null;
+    const plans = (state.dailyStudyPlans || []).filter((p) => p.termId === activeTerm?.id && (!p.planDate || p.planDate <= todayIso));
+    return plans.find((p) => p.planDate === todayIso) || plans.sort((a, b) => String(b.planDate || '').localeCompare(String(a.planDate || '')))[0] || null;
   }, [state.dailyStudyPlans, activeTerm, todayIso]);
 
   const planChecked = Boolean(todayPlan && state.dailyPlanChecks?.[`${currentUserKey}__${todayPlan.id}`]);

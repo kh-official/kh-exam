@@ -10,10 +10,21 @@ export async function sha256(text) {
 }
 
 export function gen6DigitCode() {
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    return String(100000 + (arr[0] % 900000));
+  }
   return String(Math.floor(100000 + Math.random() * 900000));
 }
 
 export function uid(prefix = 'id') {
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    const bytes = new Uint8Array(4);
+    crypto.getRandomValues(bytes);
+    const rnd = Array.from(bytes, (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 6);
+    return `${prefix}_${Date.now().toString(36)}_${rnd}`;
+  }
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 

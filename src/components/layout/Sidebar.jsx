@@ -117,6 +117,7 @@ export default function Sidebar() {
       </nav>
 
       <div className="p-3 border-t border-slate-200 dark:border-[#213840]">
+        <button type="button" onClick={() => { window.dispatchEvent(new Event('kh-open-install-pwa')); setSidebarOpen(false); }} className="w-full mb-2 py-2 px-3 rounded-xl bg-kh-accent/15 hover:bg-kh-accent/25 text-kh-accent border border-kh-accent/35 text-xs font-black flex items-center justify-center gap-2 transition"><span>📲 تثبيت تطبيق KH EXAM</span></button>
         <button type="button" onClick={logout} className="w-full py-2.5 px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-xs font-black flex items-center justify-center gap-2 transition"><LogOut className="w-4 h-4" /><span>تسجيل الخروج</span></button>
       </div>
     </div>

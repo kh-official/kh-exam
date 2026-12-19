@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Eye, EyeOff, ShieldCheck, UserPlus, LogIn, KeyRound, Sparkles, CheckCircle2, AlertCircle, Fingerprint, Smartphone } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { broadcastLiveSignal, purgeUserFromStateObj, nextUniqueStudentId, ensureUniqueStudentIds } from '../services/dataService';
+import { broadcastLiveSignal, purgeUserFromStateObj, nextUniqueStudentId, ensureUniqueStudentIds, v5VerifyLogin, v5RegisterStudentAtomic } from '../services/dataService';
 import Modal from '../components/common/Modal';
 import { sha256, uid, gen6DigitCode, validateFullName, validateUsername, suggestUsernames, checkPasswordStrength, verifyWebAuthnBiometric } from '../utils/crypto';
 import { STUDENT_GROUP_OPTIONS, SECTION_NUMBERS } from '../utils/scheduleHelpers';
@@ -187,6 +187,11 @@ export default function AuthPage() {
         const usersMap = freshState?.users || state.users;
         const rec = usersMap[key];
         const hash = await sha256(password);
+        const v5Res = await v5VerifyLogin(key, hash);
+        if (v5Res && !v5Res.ok && v5Res.code === 'LOCKED') {
+          const mins = Math.max(1, Math.ceil((v5Res.retry_sec || 60) / 60));
+          return showToast(`⛔ تم قفل الحساب مؤقتاً من السيرفر للحماية — حاول بعد ${mins} دقيقة`, 'error');
+        }
         if (!rec) {
           return showToast('هذا الحساب غير موجود أو تم حذفه — يرجى إنشاء حساب جديد', 'error');
         }
@@ -239,8 +244,18 @@ export default function AuthPage() {
           termSections,
           permissions: {}, allowedSubjects: [], suspended: false, streakCount: 0, createdAt: new Date().toISOString()
         };
-        await updateState((prev) => { const cleaned = purgeUserFromStateObj(prev, key, 0); const nextDel = { ...(cleaned.deletedUsers || {}) }; delete nextDel[key]; const nextUsers = ensureUniqueStudentIds({ ...cleaned.users, [key]: newUser }); return { ...cleaned, deletedUsers: nextDel, users: nextUsers }; }, { immediate: true });
-        setRecoveryModal({ key, fullName: newUser.fullName, studentId, recCode });
+        const v5Reg = await v5RegisterStudentAtomic(newUser);
+        if (v5Reg && !v5Reg.ok && v5Reg.error === 'USERNAME_TAKEN') {
+          return showToast('اسم المستخدم مسجل مسبقاً — اختر أحد الاقتراحات المتاحة', 'error');
+        }
+        const finalUser = (v5Reg?.ok && v5Reg.user) ? v5Reg.user : newUser;
+        const finalStId = (v5Reg?.ok && v5Reg.studentId) ? v5Reg.studentId : studentId;
+        if (v5Reg?.ok) {
+          await syncNow(true);
+        } else {
+          await updateState((prev) => { const cleaned = purgeUserFromStateObj(prev, key, 0); const nextDel = { ...(cleaned.deletedUsers || {}) }; delete nextDel[key]; const nextUsers = ensureUniqueStudentIds({ ...cleaned.users, [key]: finalUser }); return { ...cleaned, deletedUsers: nextDel, users: nextUsers }; }, { immediate: true });
+        }
+        setRecoveryModal({ key, fullName: finalUser.fullName, studentId: finalStId, recCode });
       } finally {
         setBusy(false);
       }

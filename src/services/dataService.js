@@ -216,23 +216,80 @@ async function _flushPushQueue() {
     _syncHoldUntil = Date.now() + 3500;
     let ok = false;
     try {
-      const rev = Math.max(Date.now(), _knownRev + 1);
-      setKnownRev(rev);
-      let { error } = await supabase.from('app_state').upsert({
-        id: 'main',
-        data: payload,
-        rev,
-        updated_at: new Date().toISOString()
-      });
-      if (error) {
-        await new Promise((r) => setTimeout(r, 500));
-        const retry = await supabase.from('app_state').upsert({
+      // CRITICAL MULTI-USER GUARD: Always Read-Merge-Write with latest cloud row before upserting
+      // so a stale student tab can NEVER overwrite newer students, published lessons/exams, or chat!
+      let finalPayload = payload;
+      let cloudRev = 0;
+      try {
+        const { data: latestRow } = await supabase
+          .from('app_state')
+          .select('data, rev')
+          .eq('id', 'main')
+          .maybeSingle();
+        if (latestRow?.data?.config) {
+          cloudRev = Number(latestRow.rev || 0);
+          finalPayload = mergeStateBeforeCloudPush(latestRow.data, payload);
+        }
+      } catch {}
+
+      if (!_v5Checked) await checkV5ShieldHealth();
+      let error = null;
+      let rev = Math.max(Date.now(), cloudRev + 1, _knownRev + 1);
+
+      if (_v5ShieldActive) {
+        const sKey = loadSessionUserKey();
+        const sUser = sKey ? (finalPayload.users?.[sKey] || payload.users?.[sKey]) : null;
+        const isAdm = sUser?.role === 'super_admin' || sUser?.role === 'sub_admin';
+        if (isAdm && sUser?.passwordHash) {
+          const { data: rpcRes, error: rpcErr } = await supabase.rpc('kh_v5_admin_commit', {
+            p_admin_key: sKey,
+            p_admin_pw_hash: sUser.passwordHash,
+            p_new_state: finalPayload,
+            p_action_note: 'admin_state_sync'
+          });
+          if (rpcErr || !rpcRes?.ok) error = rpcErr || new Error(rpcRes?.error || 'ADMIN_COMMIT_FAILED');
+          else if (rpcRes.rev) rev = Number(rpcRes.rev);
+        } else if (sKey && sUser) {
+          // Student writes are strictly scoped atomically to ONLY their own progress/bookmarks/profile!
+          const myChecks = {};
+          Object.entries(finalPayload.dailyPlanChecks || {}).forEach(([ck, cv]) => {
+            if (ck.startsWith(`${sKey}__`)) myChecks[ck] = cv;
+          });
+          const { data: rpcRes, error: rpcErr } = await supabase.rpc('kh_v5_student_patch', {
+            p_user_key: sKey,
+            p_pw_hash: sUser.passwordHash || '',
+            p_user_patch: sUser,
+            p_lesson_progress: finalPayload.lessonProgress?.[sKey] || null,
+            p_bookmarks: finalPayload.bookmarks?.[sKey] || null,
+            p_daily_checks: Object.keys(myChecks).length ? myChecks : null,
+            p_report: null
+          });
+          if (rpcErr || !rpcRes?.ok) error = rpcErr || new Error(rpcRes?.error || 'STUDENT_PATCH_FAILED');
+          else if (rpcRes.rev) rev = Number(rpcRes.rev);
+        }
+      } else {
+        setKnownRev(rev);
+        let res1 = await supabase.from('app_state').upsert({
           id: 'main',
-          data: payload,
-          rev: rev + 1,
+          data: finalPayload,
+          rev,
           updated_at: new Date().toISOString()
         });
-        error = retry.error;
+        error = res1.error;
+        if (error) {
+          await new Promise((r) => setTimeout(r, 500));
+          const retry = await supabase.from('app_state').upsert({
+            id: 'main',
+            data: finalPayload,
+            rev: rev + 1,
+            updated_at: new Date().toISOString()
+          });
+          error = retry.error;
+        }
+      }
+      if (!error) {
+        setKnownRev(rev);
+        saveLocalState(finalPayload);
       }
       if (error) throw error;
       ok = true;
@@ -310,6 +367,31 @@ export async function syncFromSupabase(currentState, forceRefresh = false) {
 
     const seed = createInitialSeed();
     let mergedRaw = ensureAll8Terms({ ...seed, ...row.data }, seed);
+    // Union-merge chat messages & attempts from local so concurrent messages/attempts never vanish on sync
+    if (currentState?.chat) {
+      mergedRaw.chat = {
+        ...(mergedRaw.chat || {}),
+        groupMsgs: mergeChatRoomMsgs(mergedRaw.chat?.groupMsgs, currentState.chat?.groupMsgs),
+        dmMsgs: mergeChatRoomMsgs(mergedRaw.chat?.dmMsgs, currentState.chat?.dmMsgs),
+      };
+    }
+    if (currentState?.attempts?.length) {
+      mergedRaw.attempts = unionById(mergedRaw.attempts, currentState.attempts, false);
+    }
+    // Auto-Rescue: if localStorage holds valid non-deleted student account(s) lost in an earlier overwrite, rescue them cleanly!
+    let rescuedCount = 0;
+    const allDeleted = mergeDeletedTombstones(currentState?.deletedUsers, mergedRaw.deletedUsers);
+    if (currentState?.users) {
+      Object.entries(currentState.users).forEach(([k, lu]) => {
+        if (!lu || k === 'kh' || mergedRaw.users?.[k]) return;
+        const delTs = Number(allDeleted[k] || 0);
+        const createdTs = new Date(lu.createdAt || 0).getTime() || 0;
+        if (!delTs || createdTs > delTs) {
+          mergedRaw.users = { ...(mergedRaw.users || {}), [k]: lu };
+          rescuedCount += 1;
+        }
+      });
+    }
     // Preserve newer passwords if local device has a more recent passwordUpdatedAt
     if (!forceRefresh && currentState?.users) {
       mergedRaw.users = mergeUsersPreservingNewerPasswords(currentState.users, mergedRaw.users);
@@ -317,6 +399,10 @@ export async function syncFromSupabase(currentState, forceRefresh = false) {
     // Enforce deletion tombstones from BOTH local & cloud so deleted users can NEVER return!
     mergedRaw = applyDeletedUsersTombstones(mergedRaw, { ...(currentState?.deletedUsers || {}), __lessons: currentState?.deletedLessonIds || {}, __exams: currentState?.deletedExamIds || {} });
     mergedRaw.users = ensureUniqueStudentIds(mergedRaw.users);
+    // If we rescued lost student accounts from this device's cache, safely push them back to cloud!
+    if (rescuedCount > 0 && !isCloudPushBusy()) {
+      setTimeout(() => { pushStateToSupabase(mergedRaw, false); }, 900);
+    }
     if (remoteRev) setKnownRev(remoteRev);
     saveLocalState(mergedRaw);
     return { synced: true, state: mergedRaw };
@@ -531,4 +617,247 @@ export function applyDeletedUsersTombstones(stateObj, extraDeleted = {}) {
     };
   }
   return next;
+}
+
+function unionById(remoteArr = [], localArr = [], preferLocal = false) {
+  const map = new Map();
+  (remoteArr || []).forEach((item) => { if (item?.id) map.set(item.id, item); });
+  (localArr || []).forEach((item) => {
+    if (!item?.id) return;
+    if (!map.has(item.id) || preferLocal) map.set(item.id, item);
+  });
+  return Array.from(map.values());
+}
+
+function mergeChatRoomMsgs(remoteMsgsMap = {}, localMsgsMap = {}) {
+  const roomIds = new Set([...Object.keys(remoteMsgsMap || {}), ...Object.keys(localMsgsMap || {})]);
+  const out = {};
+  roomIds.forEach((rid) => {
+    const byId = new Map();
+    (remoteMsgsMap?.[rid] || []).forEach((m) => { if (m?.id) byId.set(m.id, m); });
+    (localMsgsMap?.[rid] || []).forEach((m) => {
+      if (!m?.id) return;
+      const prev = byId.get(m.id);
+      if (!prev) byId.set(m.id, m);
+      else byId.set(m.id, { ...prev, ...m, deleted: Boolean(prev.deleted || m.deleted) });
+    });
+    out[rid] = Array.from(byId.values()).sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+  });
+  return out;
+}
+
+function mergeStateBeforeCloudPush(remoteData, localPayload) {
+  if (!remoteData || !remoteData.config) return localPayload;
+  const sessionKey = loadSessionUserKey();
+  const actor = sessionKey ? (localPayload.users?.[sessionKey] || remoteData.users?.[sessionKey]) : null;
+  const isAdminActor = actor?.role === 'super_admin' || actor?.role === 'sub_admin';
+
+  // 1. Merge deletion tombstones from both cloud and local
+  const deletedUsers = mergeDeletedTombstones(localPayload.deletedUsers, remoteData.deletedUsers);
+  const deletedLessonIds = mergeDeletedTombstones(localPayload.deletedLessonIds, remoteData.deletedLessonIds);
+  const deletedExamIds = mergeDeletedTombstones(localPayload.deletedExamIds, remoteData.deletedExamIds);
+
+  // 2. Union-merge users so a stale tab (e.g. 30 users) can NEVER erase 40+ newer cloud users!
+  const mergedUsers = { ...(remoteData.users || {}) };
+  Object.entries(localPayload.users || {}).forEach(([k, lu]) => {
+    const ru = mergedUsers[k];
+    if (!ru) {
+      mergedUsers[k] = lu;
+    } else if (isAdminActor || k === sessionKey) {
+      mergedUsers[k] = {
+        ...ru,
+        ...lu,
+        passwordHash: (ru.passwordUpdatedAt || 0) > (lu.passwordUpdatedAt || 0) ? ru.passwordHash : lu.passwordHash,
+        passwordUpdatedAt: Math.max(ru.passwordUpdatedAt || 0, lu.passwordUpdatedAt || 0)
+      };
+    }
+  });
+
+  // 3. Union-merge attempts, questionReports, and per-user maps (progress, mistakes, bookmarks, daily checks)
+  const mergedAttempts = unionById(remoteData.attempts, localPayload.attempts, false);
+  const mergedReports = unionById(remoteData.questionReports, localPayload.questionReports, isAdminActor);
+  const mergedLessonProgress = { ...(remoteData.lessonProgress || {}) };
+  if (isAdminActor) Object.assign(mergedLessonProgress, localPayload.lessonProgress || {});
+  else if (sessionKey && localPayload.lessonProgress?.[sessionKey]) {
+    mergedLessonProgress[sessionKey] = { ...(mergedLessonProgress[sessionKey] || {}), ...localPayload.lessonProgress[sessionKey] };
+  }
+  const mergedMistakes = { ...(remoteData.mistakes || {}) };
+  if (isAdminActor) Object.assign(mergedMistakes, localPayload.mistakes || {});
+  else if (sessionKey && localPayload.mistakes?.[sessionKey]) mergedMistakes[sessionKey] = localPayload.mistakes[sessionKey];
+
+  const mergedBookmarks = { ...(remoteData.bookmarks || {}) };
+  if (isAdminActor) Object.assign(mergedBookmarks, localPayload.bookmarks || {});
+  else if (sessionKey && localPayload.bookmarks?.[sessionKey]) mergedBookmarks[sessionKey] = localPayload.bookmarks[sessionKey];
+
+  const mergedDailyChecks = { ...(remoteData.dailyPlanChecks || {}), ...(localPayload.dailyPlanChecks || {}) };
+
+  // 4. Union-merge Chat rooms & messages so concurrent messages NEVER vanish!
+  const rChat = remoteData.chat || {};
+  const lChat = localPayload.chat || {};
+  const mergedChat = {
+    groups: isAdminActor ? { ...(lChat.groups || {}) } : { ...(rChat.groups || {}), ...(lChat.groups || {}) },
+    dmThreads: isAdminActor ? { ...(rChat.dmThreads || {}), ...(lChat.dmThreads || {}) } : { ...(rChat.dmThreads || {}), ...(lChat.dmThreads || {}) },
+    groupMsgs: mergeChatRoomMsgs(rChat.groupMsgs, lChat.groupMsgs),
+    dmMsgs: mergeChatRoomMsgs(rChat.dmMsgs, lChat.dmMsgs),
+  };
+
+  // 5. Admin-owned content: ONLY Admin can overwrite subjects/lessons/exams/schedules/agenda/config/notifications!
+  //    A student's stale browser ALWAYS preserves the cloud's latest published content!
+  let base;
+  if (isAdminActor) {
+    base = {
+      ...remoteData,
+      ...localPayload,
+      users: mergedUsers,
+      deletedUsers,
+      deletedLessonIds,
+      deletedExamIds,
+      attempts: mergedAttempts,
+      questionReports: mergedReports,
+      lessonProgress: mergedLessonProgress,
+      mistakes: mergedMistakes,
+      bookmarks: mergedBookmarks,
+      dailyPlanChecks: mergedDailyChecks,
+      chat: mergedChat,
+    };
+  } else {
+    base = {
+      ...remoteData,
+      users: mergedUsers,
+      deletedUsers,
+      deletedLessonIds,
+      deletedExamIds,
+      attempts: mergedAttempts,
+      questionReports: mergedReports,
+      lessonProgress: mergedLessonProgress,
+      mistakes: mergedMistakes,
+      bookmarks: mergedBookmarks,
+      dailyPlanChecks: mergedDailyChecks,
+      chat: mergedChat,
+    };
+  }
+
+  // Enforce all tombstones & unique ST-xxx IDs
+  base = applyDeletedUsersTombstones(base, { ...deletedUsers, __lessons: deletedLessonIds, __exams: deletedExamIds });
+  base.users = ensureUniqueStudentIds(base.users);
+  return base;
+}
+
+export function sendNativePhoneNotification(title, body) {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission !== 'granted') return;
+  try {
+    if (navigator.serviceWorker?.controller) {
+      navigator.serviceWorker.ready
+        .then((reg) => reg.showNotification(title || 'KH EXAM', {
+          body: body || '',
+          icon: './icon-192.png',
+          badge: './icon-192.png',
+          dir: 'rtl',
+          lang: 'ar',
+          vibrate: [150, 80, 150]
+        }))
+        .catch(() => {});
+    } else {
+      new Notification(title || 'KH EXAM', { body: body || '', icon: './icon-192.png', dir: 'rtl', lang: 'ar' });
+    }
+  } catch {}
+}
+
+// ============================================================================
+// KH EXAM V5.0 — Atomic Zero-Overwrite & Security Shield RPC Client
+// Automatically activates once supabase/security_shield_v5.sql is run on Supabase;
+// seamlessly falls back to V4.8 Read-Merge-Write before SQL deployment (zero downtime!).
+// ============================================================================
+let _v5ShieldActive = false;
+let _v5Checked = false;
+const _v5Listeners = new Set();
+
+export function isV5ShieldActive() {
+  return _v5ShieldActive;
+}
+
+export function subscribeV5Shield(cb) {
+  _v5Listeners.add(cb);
+  try { cb(_v5ShieldActive); } catch {}
+  return () => { _v5Listeners.delete(cb); };
+}
+
+export async function checkV5ShieldHealth() {
+  if (!isSupabaseConfigured || !supabase) return false;
+  if (_v5Checked) return _v5ShieldActive;
+  _v5Checked = true;
+  try {
+    const { data, error } = await supabase.rpc('kh_v5_health');
+    if (!error && data?.ok) {
+      _v5ShieldActive = true;
+      _v5Listeners.forEach((fn) => { try { fn(true); } catch {} });
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+export async function v5VerifyLogin(userKey, pwHash) {
+  if (!isSupabaseConfigured || !supabase) return null;
+  if (!_v5Checked) await checkV5ShieldHealth();
+  if (!_v5ShieldActive) return null;
+  try {
+    const { data, error } = await supabase.rpc('kh_v5_verify_login', {
+      p_user_key: String(userKey || '').trim().toLowerCase(),
+      p_pw_hash: String(pwHash || '')
+    });
+    if (!error && data) return data;
+  } catch {}
+  return null;
+}
+
+export async function v5RegisterStudentAtomic(newUser) {
+  if (!isSupabaseConfigured || !supabase) return null;
+  if (!_v5Checked) await checkV5ShieldHealth();
+  if (!_v5ShieldActive) return null;
+  try {
+    const { data, error } = await supabase.rpc('kh_v5_register_student', { p_user: newUser });
+    if (!error && data) {
+      if (data.rev) setKnownRev(Number(data.rev));
+      if (data.ok) broadcastLiveSignal('state_rev', { rev: Number(data.rev || Date.now()) });
+      return data;
+    }
+  } catch {}
+  return null;
+}
+
+export async function v5SubmitAttemptAtomic(userKey, attempt, userMistakes = null) {
+  if (!isSupabaseConfigured || !supabase || !_v5ShieldActive) return false;
+  try {
+    const { data, error } = await supabase.rpc('kh_v5_submit_attempt', {
+      p_user_key: userKey,
+      p_attempt: attempt,
+      p_user_mistakes: userMistakes
+    });
+    if (!error && data?.ok) {
+      if (data.rev) setKnownRev(Number(data.rev));
+      broadcastLiveSignal('state_rev', { rev: Number(data.rev || Date.now()) });
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+export async function v5SendChatAtomic(userKey, roomType, roomId, msg, thread = null) {
+  if (!isSupabaseConfigured || !supabase || !_v5ShieldActive) return null;
+  try {
+    const { data, error } = await supabase.rpc('kh_v5_send_chat', {
+      p_user_key: userKey,
+      p_room_type: roomType,
+      p_room_id: roomId,
+      p_msg: msg,
+      p_thread: thread
+    });
+    if (!error && data) {
+      if (data.rev) setKnownRev(Number(data.rev));
+      return data;
+    }
+  } catch {}
+  return null;
 }

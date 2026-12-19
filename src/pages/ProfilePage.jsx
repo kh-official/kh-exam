@@ -7,7 +7,7 @@ import { sha256, gen6DigitCode, validateFullName, checkPasswordStrength, registe
 import { STUDENT_GROUP_OPTIONS, SECTION_NUMBERS } from '../utils/scheduleHelpers';
 
 export default function ProfilePage() {
-  const { state, updateState, currentUser, currentUserKey, activeTerm, startExam, showToast } = useApp();
+  const { state, updateState, currentUser, currentUserKey, activeTerm, startExam, showToast, phoneNotifPerm, requestPhoneNotifications } = useApp();
   const [newName, setNewName] = useState(currentUser?.fullName || '');
   const [oldPw, setOldPw] = useState('');
   const [newPw, setNewPw] = useState('');
@@ -197,6 +197,19 @@ export default function ProfilePage() {
               <button type="button" onClick={handleDisableBiometric} className="px-3.5 py-2 rounded-xl bg-emerald-500/15 text-emerald-400 text-xs font-black inline-flex items-center gap-1"><Fingerprint className="w-3.5 h-3.5" /><span>{currentUser.role === 'sub_admin' ? 'البصمة مفعّلة (خطوتان) — إيقاف' : 'البصمة مفعّلة (دخول سريع) — إيقاف'}</span></button>
             ) : (
               <button type="button" onClick={handleEnableBiometric} className="px-3.5 py-2 rounded-xl bg-sky-500/15 text-sky-300 text-xs font-black inline-flex items-center gap-1"><Fingerprint className="w-3.5 h-3.5" /><span>{currentUser?.role === 'sub_admin' ? 'تفعيل البصمة (خطوة 2)' : 'تفعيل الدخول السريع بالبصمة'}</span></button>
+            )}
+            {phoneNotifPerm !== 'unsupported' && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await requestPhoneNotifications();
+                  if (res === 'granted') showToast('تم تفعيل إشعارات الهاتف بنجاح 🔔✓', 'success');
+                  else if (res === 'denied') showToast('يرجى السماح بالإشعارات من إعدادات المتصفح', 'warning');
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-black inline-flex items-center gap-1 ${phoneNotifPerm === 'granted' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-kh-gold'}`}
+              >
+                <span>{phoneNotifPerm === 'granted' ? '🔔 إشعارات الهاتف مفعّلة ✓' : '🔔 تفعيل إشعارات الهاتف'}</span>
+              </button>
             )}
           </div>
           {shownRecCode && <div className="p-3 rounded-xl bg-kh-accent/15 text-kh-accent font-black font-latin text-center text-lg tracking-widest">رمزك السداسي: {shownRecCode}</div>}

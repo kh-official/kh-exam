@@ -2,11 +2,37 @@
 <html lang="ar" dir="rtl" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
     <meta name="theme-color" content="#0b1519" />
-    <title>KH EXAM</title>
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' https: data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.github.com https://cdn.jsdelivr.net https://raw.githubusercontent.com; worker-src 'self' blob:;" />
+
+    <title>KH EXAM — المنصة الجامعية الذكية</title>
+    <meta name="description" content="منصة KH EXAM الجامعية الذكية — الشروحات التفاعلية PDF، الامتحانات وبنوك الأسئلة، الجداول الجامعية الرسمية، والمراكز والأوائل." />
+
+    <!-- Open Graph / WhatsApp / Telegram / Facebook Rich Link Preview -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="KH EXAM" />
+    <meta property="og:title" content="KH EXAM — المنصة الجامعية الذكية" />
+    <meta property="og:description" content="الشروحات التفاعلية PDF، الامتحانات وبنوك الأسئلة، الجداول الجامعية الرسمية، والمراكز والأوائل." />
+    <meta property="og:url" content="https://kh-official.github.io/kh-exam/" />
+    <meta property="og:image" content="https://kh-official.github.io/kh-exam/og-cover.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="KH EXAM — المنصة الجامعية الذكية" />
+    <meta name="twitter:description" content="الشروحات، الامتحانات التفاعلية، الجداول الجامعية، والمراكز." />
+    <meta name="twitter:image" content="https://kh-official.github.io/kh-exam/og-cover.png" />
+
+    <!-- True Full-Screen Standalone PWA Tags (iOS Safari + Android) -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="KH EXAM" />
     <link rel="manifest" href="./manifest.json" />
     <link rel="icon" type="image/png" href="./icon-192.png" />
+    <link rel="apple-touch-icon" href="./icon-192.png" />
+
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Inter:wght@600;700;800;900&display=swap" rel="stylesheet" />
@@ -14,5 +40,12 @@
   <body class="bg-slate-50 dark:bg-kh-bg text-slate-900 dark:text-slate-100 antialiased selection:bg-kh-accent/30">
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
+    <script>
+      if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('./sw.js').catch(() => {});
+        });
+      }
+    </script>
   </body>
 </html>

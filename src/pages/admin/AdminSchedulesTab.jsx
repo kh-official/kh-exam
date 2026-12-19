@@ -201,6 +201,11 @@ export default function AdminSchedulesTab() {
 
   // Daily Study Plan Form + Direct Auto-Schedule Exam Drop for Today
   const [pTitle, setPTitle] = useState('');
+  const [pPlanDate, setPPlanDate] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+  const [editPlanId, setEditPlanId] = useState(null);
   const [pItemsText, setPItemsText] = useState('');
   const [pDropNote, setPDropNote] = useState('');
   const [pSchedExamId, setPSchedExamId] = useState('');
@@ -444,24 +449,30 @@ export default function AdminSchedulesTab() {
   const saveDailyPlan = (e) => {
     e.preventDefault();
     if (!pTitle.trim()) return;
+    const targetDate = pPlanDate || todayLocalIso;
+    const isFuturePlan = targetDate > todayLocalIso;
     const items = pItemsText.split('\n').map((line) => line.trim()).filter(Boolean);
-    const rec = { id: uid('plan'), termId: activeTerm.id, planDate: todayLocalIso, title: pTitle.trim(), items, examDropNote: pDropNote.trim() };
+    const rec = { id: editPlanId || uid('plan'), termId: activeTerm.id, planDate: targetDate, title: pTitle.trim(), items, examDropNote: pDropNote.trim() };
     updateState((prev) => {
       let nextExams = prev.exams;
       if (pSchedExamId && pSchedTime) {
-        const dropIso = `${todayLocalIso}T${pSchedTime}`;
+        const dropIso = `${targetDate}T${pSchedTime}`;
         nextExams = (prev.exams || []).map((ex) => (ex.id === pSchedExamId ? { ...ex, publishAt: dropIso, published: false } : ex));
       }
-      return { ...prev, exams: nextExams, dailyStudyPlans: [rec, ...(prev.dailyStudyPlans || [])] };
+      const filteredPlans = (prev.dailyStudyPlans || []).filter((p) => p.id !== rec.id);
+      return { ...prev, exams: nextExams, dailyStudyPlans: [rec, ...filteredPlans] };
     }, { immediate: true });
     broadcastLiveSignal('daily_plan', { plan: rec });
     const chosenExam = activeTermExams.find((ex) => ex.id === pSchedExamId);
-    addNotification({
-      title: '✨ خطة مذاكرة اليوم جاهزة!',
-      message: chosenExam ? `${pTitle.trim()} — ينزل امتحان «${chosenExam.title}» تلقائياً اليوم الساعة ${formatTime12h(pSchedTime)}` : pTitle.trim()
-    });
-    setPTitle(''); setPItemsText(''); setPDropNote(''); setPSchedExamId('');
-    showToast('تم نشر خطة اليوم وجدولة نزول الامتحان تلقائياً ✓', 'success');
+    if (!isFuturePlan) {
+      addNotification({
+        refId: rec.id,
+        title: '✨ خطة مذاكرة اليوم جاهزة!',
+        message: chosenExam ? `${pTitle.trim()} — ينزل امتحان «${chosenExam.title}» تلقائياً اليوم الساعة ${formatTime12h(pSchedTime)}` : pTitle.trim()
+      });
+    }
+    setPTitle(''); setPItemsText(''); setPDropNote(''); setPSchedExamId(''); setEditPlanId(null); setPPlanDate(todayLocalIso);
+    showToast(isFuturePlan ? `تمت جدولة خطة يوم ${targetDate} — ستظهر للطلاب تلقائياً في يومها ✓` : 'تم نشر خطة مذاكرة اليوم للطلاب لحظياً ✓', 'success');
   };
 
   const termExamSchedules = (state.examSchedules || []).filter((s) => s.termId === activeTerm?.id);
@@ -815,10 +826,16 @@ export default function AdminSchedulesTab() {
 
       {subTab === 'daily' && (
         <form onSubmit={saveDailyPlan} className="glass-card rounded-2xl p-5 space-y-3">
-          <div className="font-black text-sm">✨ تحديث خطة مذاكرة اليوم (تظهر في الصفحة الرئيسية لكل طالب)</div>
-          <div>
-            <label className="block text-[11px] font-black text-slate-400 mb-1">عنوان خطة اليوم</label>
+          <div className="font-black text-sm">✨ خطة مذاكرة اليوم والجدولة المسبقة (تظهر للطلاب تلقائياً في تاريخها)</div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-black text-kh-accent mb-1">📅 تاريخ عرض الخطة للطلاب</label>
+              <input type="date" value={pPlanDate} onChange={(e) => setPPlanDate(e.target.value)} required className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-kh-accent/40 text-xs font-bold" />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-black text-slate-400 mb-1">عنوان الخطة</label>
             <input value={pTitle} onChange={(e) => setPTitle(e.target.value)} required placeholder="مثلاً: خطة مراجعة الفصل الثاني" className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+            </div>
           </div>
           <div>
             <label className="block text-[11px] font-black text-slate-400 mb-1">مهام اليوم (كل مهمة في سطر منفصل)</label>

@@ -5,7 +5,7 @@ import { useApp } from '../../context/AppContext';
 export default function Header() {
   const {
     activeTerm, darkMode, setDarkMode, setSidebarOpen,
-    setNotifOpen, unreadNotifCount, cloudMode, cloudSyncStatus, isAdmin, view, setView
+    setNotifOpen, unreadNotifCount, cloudMode, cloudSyncStatus, v5ShieldActive, isAdmin, view, setView
   } = useApp();
 
   return (
@@ -51,7 +51,7 @@ export default function Header() {
               ? '⏳ جاري الحفظ سحابياً...'
               : cloudSyncStatus === 'error'
               ? '⚠️ تعذر الحفظ'
-              : '✓ محفوظ سحابياً'}
+              : v5ShieldActive ? '🛡️ محمي V5 • محفوظ' : '✓ محفوظ سحابياً'}
           </span>
         </span>
 
