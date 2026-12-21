@@ -24,10 +24,20 @@ export default function ProfilePage() {
 
   const myAttempts = (state.attempts || []).filter((a) => a.userKey === currentUserKey);
   const examById = Object.fromEntries((state.exams || []).map((ex) => [ex.id, ex]));
+  const lessonChapterByExamId = {};
+  (state.lessons || []).forEach((les) => {
+    (les.linkedExamIds || []).forEach((eid) => {
+      if (les.chapterId && !lessonChapterByExamId[eid]) lessonChapterByExamId[eid] = les.chapterId;
+    });
+  });
   const enrichItem = (item) => {
-    if (item?.subjectId) return item;
-    const ex = item?.examId ? examById[item.examId] : (state.exams || []).find((e) => (e.questions || []).some((q) => q.q === item?.q));
-    return ex ? { ...item, subjectId: ex.subjectId || '', chapterId: item.chapterId || ex.chapterId || '' } : item;
+    if (!item) return item;
+    if (item.subjectId && item.chapterId) return item;
+    const ex = (item.examId && examById[item.examId])
+      || (state.exams || []).find((e) => (!item.subjectId || e.subjectId === item.subjectId) && (e.questions || []).some((q) => q.q === item.q));
+    if (!ex) return item;
+    const resolvedChap = item.chapterId || ex.chapterId || lessonChapterByExamId[ex.id] || '';
+    return { ...item, examId: item.examId || ex.id, subjectId: item.subjectId || ex.subjectId || '', chapterId: resolvedChap };
   };
   const myMistakes = (state.mistakes?.[currentUserKey] || []).map(enrichItem);
   const myBookmarks = (state.bookmarks?.[currentUserKey] || []).map(enrichItem);
@@ -219,7 +229,7 @@ export default function ProfilePage() {
                   <option value="all">كل فصول {selectedMistakeSub.name} ({myMistakes.filter((m) => m.subjectId === selectedMistakeSub.id).length} سؤال)</option>
                   {(selectedMistakeSub.chapters || []).map((ch) => {
                     const cnt = myMistakes.filter((m) => m.subjectId === selectedMistakeSub.id && m.chapterId === ch.id).length;
-                    return <option key={ch.id} value={ch.id}>{ch.title} ({cnt} سؤال)</option>;
+                    return <option key={ch.id} value={ch.id}>{ch.name || ch.title || 'فصل'} ({cnt} سؤال)</option>;
                   })}
                 </select>
               )}
@@ -250,7 +260,7 @@ export default function ProfilePage() {
                   <option value="all">كل فصول {selectedBmSub.name} ({myBookmarks.filter((b) => b.subjectId === selectedBmSub.id).length} سؤال)</option>
                   {(selectedBmSub.chapters || []).map((ch) => {
                     const cnt = myBookmarks.filter((b) => b.subjectId === selectedBmSub.id && b.chapterId === ch.id).length;
-                    return <option key={ch.id} value={ch.id}>{ch.title} ({cnt} سؤال)</option>;
+                    return <option key={ch.id} value={ch.id}>{ch.name || ch.title || 'فصل'} ({cnt} سؤال)</option>;
                   })}
                 </select>
               )}

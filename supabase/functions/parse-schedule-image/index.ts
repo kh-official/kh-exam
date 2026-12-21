@@ -76,12 +76,16 @@ dayOfWeek mapping: Saturday(السبت)=6, Sunday(الأحد)=0, Monday(الاث
 ${subHint}`;
     }
 
-    const gemUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const gemUrl = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent";
     const gemResp = await fetch(gemUrl, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey.trim()
+      },
       body: JSON.stringify({
         contents: [{
+          role: "user",
           parts: [
             { text: prompt },
             { inline_data: { mime_type: mimeType, data: imageBase64 } }

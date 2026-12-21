@@ -15,6 +15,7 @@ export default function AdminSchedulesTab() {
   const { state, updateState, activeTerm, activeTermSubjects, addNotification, updateLinkedNotification, showToast } = useApp();
   const [subTab, setSubTab] = useState('lectures'); // lectures | exam_sched | agenda | daily
   const [filterGroup, setFilterGroup] = useState('all');
+  const [filterKind, setFilterKind] = useState('all'); // all | lecture | section
 
   const thisSat = getWeekStartSaturday();
   const nextSat = getNextWeekStartSaturday();
@@ -479,7 +480,8 @@ export default function AdminSchedulesTab() {
   const termExamSchedules = (state.examSchedules || []).filter((s) => s.termId === activeTerm?.id);
   const termLectures = (state.lecturesSchedule || [])
     .filter((l) => l.termId === activeTerm?.id)
-    .filter((l) => filterGroup === 'all' || l.group === filterGroup);
+    .filter((l) => filterGroup === 'all' || l.group === filterGroup)
+    .filter((l) => filterKind === 'all' || (l.sessionKind || 'lecture') === filterKind);
 
   // V5.3 Smart Schedule Image Reader (Gemini Vision Edge Function + JSON Import + Editable Preview)
   const [aiModalOpen, setAiModalOpen] = useState(false);
@@ -539,6 +541,25 @@ export default function AdminSchedulesTab() {
     } catch {
       showToast('صيغة JSON غير صالحة — تأكد من نسخ الكود كاملاً', 'error');
     }
+  };
+
+  const handleJsonFileUpload = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const raw = String(reader.result || '').trim();
+        setAiJsonInput(raw);
+        const d = JSON.parse(raw);
+        setAiPreview({ kind: aiKind, agenda: d.agenda || {}, holidays: d.holidays || [], rows: d.rows || (Array.isArray(d) ? d : []) });
+        showToast(`تمت قراءة ملف ${file.name} بنجاح — راجع كل الخانات أدناه قبل الحفظ ✓`, 'success');
+      } catch {
+        showToast('ملف JSON غير صالح — تأكد من سلامة تنسيق الملف', 'error');
+      }
+    };
+    reader.readAsText(file);
   };
 
   const handleCommitAiPreview = () => {
@@ -683,26 +704,48 @@ export default function AdminSchedulesTab() {
             </button>
           </form>
 
-          {/* Admin Filter Bar */}
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-black text-slate-400">تصفية العرض:</span>
-            <button type="button" onClick={() => setFilterGroup('all')} className={`px-3 py-1.5 rounded-xl text-xs font-black ${filterGroup === 'all' ? 'bg-kh-accent text-[#0c171b]' : 'glass-card text-slate-400'}`}>الكل</button>
-            {GROUP_OPTIONS.map((g) => (
-              <button key={g.id} type="button" onClick={() => setFilterGroup(g.id)} className={`px-3 py-1.5 rounded-xl text-xs font-black ${filterGroup === g.id ? 'bg-kh-gold text-[#0c171b]' : 'glass-card text-slate-400'}`}>
-                {g.label}
+          {/* Admin Filter Bar (V5.4 Group + Kind Filter + Bulk Delete All) */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-black text-slate-400">المجموعة:</span>
+              <button type="button" onClick={() => setFilterGroup('all')} className={`px-3 py-1.5 rounded-xl text-xs font-black ${filterGroup === 'all' ? 'bg-kh-accent text-[#0c171b]' : 'glass-card text-slate-400'}`}>الكل</button>
+              {GROUP_OPTIONS.map((g) => (
+                <button key={g.id} type="button" onClick={() => setFilterGroup(g.id)} className={`px-3 py-1.5 rounded-xl text-xs font-black ${filterGroup === g.id ? 'bg-kh-gold text-[#0c171b]' : 'glass-card text-slate-400'}`}>
+                  {g.label}
+                </button>
+              ))}
+              <span className="text-xs font-black text-slate-400 mr-2">النوع:</span>
+              <button type="button" onClick={() => setFilterKind('all')} className={`px-3 py-1.5 rounded-xl text-xs font-black ${filterKind === 'all' ? 'bg-white text-[#0c171b]' : 'glass-card text-slate-400'}`}>الكل ({termLectures.length})</button>
+              <button type="button" onClick={() => setFilterKind('lecture')} className={`px-3 py-1.5 rounded-xl text-xs font-black ${filterKind === 'lecture' ? 'bg-sky-500 text-white' : 'bg-sky-500/15 text-sky-300 border border-sky-500/30'}`}>🎓 محاضرات فقط</button>
+              <button type="button" onClick={() => setFilterKind('section')} className={`px-3 py-1.5 rounded-xl text-xs font-black ${filterKind === 'section' ? 'bg-purple-500 text-white' : 'bg-purple-500/15 text-purple-300 border border-purple-500/30'}`}>🧪 سكاشن فقط</button>
+            </div>
+            {termLectures.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const scopeLbl = `${filterGroup === 'all' ? 'كل المجموعات' : `مجموعة ${filterGroup}`} — ${filterKind === 'all' ? 'محاضرات وسكاشن' : filterKind === 'lecture' ? 'المحاضرات فقط' : 'السكاشن فقط'}`;
+                  if (!window.confirm(`⚠️ هل أنت متأكد من حذف جميع الصفوف المعروضة (${termLectures.length} صف — ${scopeLbl})؟`)) return;
+                  const removeIds = new Set(termLectures.map((x) => x.id));
+                  updateState((p) => ({ ...p, lecturesSchedule: (p.lecturesSchedule || []).filter((x) => !removeIds.has(x.id)) }), { immediate: true });
+                  showToast(`تم مسح ${removeIds.size} صف من جدول المحاضرات والسكاشن بنجاح ✓`, 'info');
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/35 text-xs font-black inline-flex items-center gap-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" /><span>حذف الكل ({termLectures.length})</span>
               </button>
-            ))}
+            )}
           </div>
 
           <div className="space-y-2">
             {termLectures.map((lec) => {
               const eType = lec.entryType || 'regular';
+              const isSec = lec.sessionKind === 'section';
               return (
-                <div key={lec.id} className={`glass-card rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2 ${lec.status === 'canceled' ? 'border border-rose-500/40 bg-rose-500/5' : ''}`}>
+                <div key={lec.id} className={`glass-card rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2 border ${lec.status === 'canceled' ? 'border-rose-500/45 bg-rose-500/5' : isSec ? 'border-purple-500/35 bg-purple-500/[0.04]' : 'border-sky-500/35 bg-sky-500/[0.04]'}`}>
                   <div className="text-xs font-bold space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <strong className="text-kh-accent">{ARABIC_DAYS[lec.dayOfWeek]}</strong>
-                      <span className="px-2 py-0.5 rounded-md bg-slate-200 dark:bg-[#192d35] text-[10px] font-black">{lec.sessionKind === 'section' ? 'سكشن' : 'محاضرة'}</span>
+                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${isSec ? 'bg-purple-500/20 text-purple-300 border border-purple-500/35' : 'bg-sky-500/20 text-sky-300 border border-sky-500/35'}`}>{isSec ? '🧪 سكشن' : '🎓 محاضرة'}</span>
                       <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-kh-gold text-[10px] font-black">{formatLectureAudience(lec)}</span>
                       {eType === 'makeup' && <span className="px-2 py-0.5 rounded-md bg-orange-500/20 text-orange-400 text-[10px] font-black">🟠 تعويضية ({formatWeekRangeAr(lec.targetWeekStart)})</span>}
                       {eType === 'extra' && <span className="px-2 py-0.5 rounded-md bg-purple-500/20 text-purple-300 text-[10px] font-black">🟣 إضافية ({formatWeekRangeAr(lec.targetWeekStart)})</span>}
@@ -836,6 +879,22 @@ export default function AdminSchedulesTab() {
             </button>
           </form>
 
+          {termExamSchedules.length > 0 && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!window.confirm(`⚠️ هل أنت متأكد من مسح جميع مواعيد الامتحانات الرسمية للترم الحالي (${termExamSchedules.length} موعد)؟`)) return;
+                  const removeIds = new Set(termExamSchedules.map((x) => x.id));
+                  updateState((p) => ({ ...p, examSchedules: (p.examSchedules || []).filter((x) => !removeIds.has(x.id)) }), { immediate: true });
+                  showToast(`تم مسح ${removeIds.size} موعد امتحان بنجاح ✓`, 'info');
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/35 text-xs font-black inline-flex items-center gap-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" /><span>حذف كل مواعيد الامتحانات ({termExamSchedules.length})</span>
+              </button>
+            </div>
+          )}
           <div className="space-y-2">
             {termExamSchedules.map((item) => {
               const sub = state.subjects.find((s) => s.id === item.subjectId);
@@ -1254,7 +1313,13 @@ export default function AdminSchedulesTab() {
           </div>
 
           <div className="p-3 rounded-2xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] space-y-2">
-            <div className="font-black text-slate-300">أو 2) الصق كود JSON جاهز للاستيراد الفوري:</div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-black text-slate-300">أو 2) استيراد من ملف JSON أو لصق الكود مباشرة:</div>
+              <label className="px-3 py-1.5 rounded-xl bg-kh-gold text-[#0c171b] font-black cursor-pointer inline-flex items-center gap-1">
+                <span>📂 رفع ملف JSON</span>
+                <input type="file" accept=".json,application/json" onChange={handleJsonFileUpload} className="hidden" />
+              </label>
+            </div>
             <textarea value={aiJsonInput} onChange={(e) => setAiJsonInput(e.target.value)} rows={3} dir="ltr" placeholder='{"rows":[...]}' className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#081014] border border-slate-200 dark:border-[#243d46] font-mono text-[11px]" />
             <button type="button" onClick={handleParseAiJson} disabled={!aiJsonInput.trim()} className="px-3.5 py-1.5 rounded-xl bg-kh-accent text-[#0c171b] font-black disabled:opacity-40">معاينة بيانات JSON قبل الحفظ</button>
           </div>
@@ -1272,24 +1337,52 @@ export default function AdminSchedulesTab() {
                   ))}
                 </div>
               ) : (
-                <div className="space-y-2 max-h-60 overflow-y-auto custom-scroll">
-                  {(aiPreview.rows || []).map((row, idx) => (
-                    <div key={idx} className="p-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] grid grid-cols-2 sm:grid-cols-4 gap-1.5 items-center">
-                      <input value={row.subjectName || ''} onChange={(e) => setAiPreview((p) => ({ ...p, rows: p.rows.map((x, i) => (i === idx ? { ...x, subjectName: e.target.value } : x)) }))} placeholder="المادة" className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
-                      {aiPreview.kind === 'exam_sched' ? (
-                        <>
-                          <input type="date" value={row.examDate || ''} onChange={(e) => setAiPreview((p) => ({ ...p, rows: p.rows.map((x, i) => (i === idx ? { ...x, examDate: e.target.value } : x)) }))} className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
-                          <input type="time" value={row.examTime || ''} onChange={(e) => setAiPreview((p) => ({ ...p, rows: p.rows.map((x, i) => (i === idx ? { ...x, examTime: e.target.value } : x)) }))} className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
-                        </>
-                      ) : (
-                        <>
-                          <input value={row.group || 'A'} onChange={(e) => setAiPreview((p) => ({ ...p, rows: p.rows.map((x, i) => (i === idx ? { ...x, group: e.target.value } : x)) }))} placeholder="مجموعة" className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
-                          <input value={row.lectureHall || ''} onChange={(e) => setAiPreview((p) => ({ ...p, rows: p.rows.map((x, i) => (i === idx ? { ...x, lectureHall: e.target.value } : x)) }))} placeholder="المدرج/القاعة" className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
-                        </>
-                      )}
-                      <button type="button" onClick={() => setAiPreview((p) => ({ ...p, rows: p.rows.filter((_, i) => i !== idx) }))} className="px-2 py-1 rounded-lg bg-rose-500/20 text-rose-400 font-black">حذف الصف</button>
-                    </div>
-                  ))}
+                <div className="space-y-2.5 max-h-72 overflow-y-auto custom-scroll">
+                  {(aiPreview.rows || []).map((row, idx) => {
+                    const patchRow = (patch) => setAiPreview((p) => ({ ...p, rows: p.rows.map((x, i) => (i === idx ? { ...x, ...patch } : x)) }));
+                    const isSecRow = row.sessionKind === 'section';
+                    return (
+                      <div key={idx} className={`p-2.5 rounded-xl border space-y-2 ${aiPreview.kind === 'lectures' ? (isSecRow ? 'bg-purple-500/5 border-purple-500/35' : 'bg-sky-500/5 border-sky-500/35') : 'bg-slate-100 dark:bg-[#0d181c] border-slate-200 dark:border-[#243d46]'}`}>
+                        {aiPreview.kind === 'exam_sched' ? (
+                          <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5 items-center">
+                            <input value={row.subjectName || ''} onChange={(e) => patchRow({ subjectName: e.target.value })} placeholder="المادة" className="sm:col-span-2 px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
+                            <input type="date" value={row.examDate || ''} onChange={(e) => patchRow({ examDate: e.target.value })} className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
+                            <input type="time" value={row.examTime || ''} onChange={(e) => patchRow({ examTime: e.target.value })} className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
+                            <input type="time" value={row.examEndTime || ''} onChange={(e) => patchRow({ examEndTime: e.target.value })} className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
+                            <button type="button" onClick={() => setAiPreview((p) => ({ ...p, rows: p.rows.filter((_, i) => i !== idx) }))} className="px-2 py-1 rounded-lg bg-rose-500/20 text-rose-400 font-black">حذف</button>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 items-center">
+                            <select value={row.sessionKind === 'section' ? 'section' : 'lecture'} onChange={(e) => patchRow({ sessionKind: e.target.value })} className={`px-2 py-1 rounded-lg border font-black ${isSecRow ? 'bg-purple-500/20 text-purple-200 border-purple-500/40' : 'bg-sky-500/20 text-sky-200 border-sky-500/40'}`}>
+                              <option value="lecture">🎓 محاضرة</option>
+                              <option value="section">🧪 سكشن</option>
+                            </select>
+                            <select value={Number(row.dayOfWeek ?? 6)} onChange={(e) => patchRow({ dayOfWeek: Number(e.target.value) })} className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold">
+                              {[6, 0, 1, 2, 3, 4].map((d) => <option key={d} value={d}>{ARABIC_DAYS[d]}</option>)}
+                            </select>
+                            <select value={row.group || 'A'} onChange={(e) => patchRow({ group: e.target.value })} className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold">
+                              {GROUP_OPTIONS.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
+                            </select>
+                            {isSecRow ? (
+                              <input value={row.section || ''} onChange={(e) => patchRow({ section: e.target.value })} placeholder="سكشن (1-2)" className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-purple-500/40 font-bold" />
+                            ) : (
+                              <div className="px-2 py-1 rounded-lg bg-slate-200/40 dark:bg-[#081014]/60 text-[10px] font-bold text-slate-400 text-center">لكامل المجموعة</div>
+                            )}
+                            <input value={row.subjectName || ''} onChange={(e) => patchRow({ subjectName: e.target.value })} placeholder="المادة" className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
+                            <div className="flex items-center gap-1">
+                              <input type="time" value={row.startTime || ''} onChange={(e) => patchRow({ startTime: e.target.value })} className="w-1/2 px-1.5 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold text-[10px]" />
+                              <input type="time" value={row.endTime || ''} onChange={(e) => patchRow({ endTime: e.target.value })} className="w-1/2 px-1.5 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold text-[10px]" />
+                            </div>
+                            <input value={row.lectureHall || ''} onChange={(e) => patchRow({ lectureHall: e.target.value })} placeholder="المدرج/القاعة" className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
+                            <div className="flex items-center gap-1">
+                              <input value={row.doctorName || ''} onChange={(e) => patchRow({ doctorName: e.target.value })} placeholder="الدكتور/المعيد" className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
+                              <button type="button" onClick={() => setAiPreview((p) => ({ ...p, rows: p.rows.filter((_, i) => i !== idx) }))} className="px-2 py-1 rounded-lg bg-rose-500/20 text-rose-400 font-black shrink-0">✕</button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
               <button type="button" onClick={handleCommitAiPreview} className="w-full py-2.5 rounded-xl bg-emerald-500 text-white font-black">اعتماد وحفظ جميع البيانات في الجدول ✓</button>

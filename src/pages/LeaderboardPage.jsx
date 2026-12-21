@@ -12,7 +12,7 @@ function getRankBadge(avgPct, examsCount) {
 }
 
 export default function LeaderboardPage() {
-  const { state, activeTerm, activeTermSubjects, activeTermSubjectIds, currentUserKey, isAdmin, startExam } = useApp();
+  const { state, activeTerm, activeTermSubjects, activeTermSubjectIds, currentUserKey, isAdmin, startExam, isExamVisibleToStudent } = useApp();
   const [subFilter, setSubFilter] = useState('all');
   const [showSimExams, setShowSimExams] = useState(false);
 
@@ -105,7 +105,7 @@ export default function LeaderboardPage() {
         </div>
         {showSimExams && (() => {
           const simExams = (state.exams || []).filter((ex) =>
-            ex.termId === activeTerm?.id && ex.published && (subFilter === 'all' || ex.subjectId === subFilter)
+            ex.termId === activeTerm?.id && isExamVisibleToStudent(ex) && (subFilter === 'all' || ex.subjectId === subFilter)
           );
           return !simExams.length ? (
             <div className="text-xs font-bold text-slate-400 py-1">لا توجد امتحانات منشورة متاحة حالياً في هذا التصنيف.</div>
