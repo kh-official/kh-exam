@@ -31,6 +31,8 @@ export function computeFirstAttemptLeaderboard({ attempts, users, activeTermSubj
   const byUser = {};
   (attempts || []).forEach((att) => {
     if (!att || !att.userKey || !att.examId) return;
+    // V5.3 Fairness Rule: Count ONLY Simulation mode ('exam') attempts (exclude instant-correction 'study' mode)
+    if (att.mode === 'study') return;
     if (subjectId === 'all' && activeTermSubjectIds && !activeTermSubjectIds.has(att.subjectId)) return;
     if (subjectId !== 'all' && att.subjectId !== subjectId) return;
 

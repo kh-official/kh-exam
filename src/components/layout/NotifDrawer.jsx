@@ -6,11 +6,11 @@ import { formatArabicDate } from '../../utils/formatters';
 export default function NotifDrawer() {
   const {
     state, notifOpen, setNotifOpen, visibleNotifications,
-    markAllNotifsRead, currentUserKey, openLesson, startExam
+    markAllNotifsRead, effectiveReadMap, currentUserKey, openLesson, startExam
   } = useApp();
 
   if (!notifOpen) return null;
-  const readMap = state.readNotifs?.[currentUserKey] || {};
+  const readMap = effectiveReadMap || state.readNotifs?.[currentUserKey] || {};
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">

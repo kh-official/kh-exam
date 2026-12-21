@@ -1,4 +1,5 @@
 import { broadcastLiveSignal } from '../../services/dataService';
+import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
 import React, { useState, useEffect } from 'react';
 import { Plus, Trash2, CalendarPlus, Ban, CheckCircle2, Link2, CalendarRange, Pencil } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
@@ -480,6 +481,105 @@ export default function AdminSchedulesTab() {
     .filter((l) => l.termId === activeTerm?.id)
     .filter((l) => filterGroup === 'all' || l.group === filterGroup);
 
+  // V5.3 Smart Schedule Image Reader (Gemini Vision Edge Function + JSON Import + Editable Preview)
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [aiKind, setAiKind] = useState('exam_sched');
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiJsonInput, setAiJsonInput] = useState('');
+  const [aiPreview, setAiPreview] = useState(null);
+
+  const matchSubjectIdByName = (rawName = '') => {
+    const norm = String(rawName || '').trim().toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه');
+    const found = activeTermSubjects.find((s) => {
+      const sn = (s.name || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه');
+      return sn === norm || sn.includes(norm) || norm.includes(sn);
+    });
+    return found?.id || activeTermSubjects[0]?.id || '';
+  };
+
+  const handleAiImageUpload = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!isSupabaseConfigured || !supabase) {
+      return showToast('يرجى تفعيل دالة parse-schedule-image مع مفتاح GEMINI_API_KEY على Supabase أولاً (أو استخدم استيراد JSON أدناه)', 'warning');
+    }
+    setAiBusy(true);
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const rd = new FileReader();
+        rd.onload = () => resolve(String(rd.result || ''));
+        rd.onerror = reject;
+        rd.readAsDataURL(file);
+      });
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      const { data, error } = await supabase.functions.invoke('parse-schedule-image', {
+        body: { kind: aiKind, imageBase64: base64, mimeType: file.type || 'image/jpeg', subjectNames: activeTermSubjects.map((s) => s.name) }
+      });
+      if (error || !data?.ok || !data?.data) {
+        const errCode = data?.error || error?.message || 'PARSE_FAILED';
+        showToast(errCode === 'MISSING_GEMINI_API_KEY' ? 'أضف مفتاح GEMINI_API_KEY المجاني في Supabase Secrets لتفعيل قراءة الصور بالذكاء الاصطناعي' : `تعذر قراءة الصورة تلقائياً (${errCode}) — يمكنك استخدام استيراد JSON`, 'warning');
+        return;
+      }
+      const d = data.data;
+      setAiPreview({ kind: aiKind, agenda: d.agenda || {}, holidays: d.holidays || [], rows: d.rows || [] });
+      showToast('تم استخراج البيانات بنجاح! راجع الجدول أدناه وعدّل أي خانة قبل الحفظ ✓', 'success');
+    } catch {
+      showToast('تعذر الاتصال بدالة parse-schedule-image على Supabase', 'error');
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleParseAiJson = () => {
+    try {
+      const d = JSON.parse(aiJsonInput.trim());
+      setAiPreview({ kind: aiKind, agenda: d.agenda || {}, holidays: d.holidays || [], rows: d.rows || (Array.isArray(d) ? d : []) });
+      showToast('تم تحميل البيانات للمعاينة — راجعها واضغط اعتماد وحفظ ✓', 'success');
+    } catch {
+      showToast('صيغة JSON غير صالحة — تأكد من نسخ الكود كاملاً', 'error');
+    }
+  };
+
+  const handleCommitAiPreview = () => {
+    if (!aiPreview || !activeTerm?.id) return;
+    if (aiPreview.kind === 'agenda') {
+      const nextAg = { ...(state.academicAgenda?.[activeTerm.id] || {}), ...(aiPreview.agenda || {}), updatedAt: new Date().toISOString() };
+      const existingHols = nextAg.holidays || [];
+      const newHols = (aiPreview.holidays || []).filter((h) => h.name && h.date).map((h) => ({
+        id: uid('hol'), name: h.name, date: h.date, endDate: h.endDate || '', rangeConfirmed: Boolean(h.endDate)
+      }));
+      nextAg.holidays = [...existingHols, ...newHols];
+      updateState((prev) => ({ ...prev, academicAgenda: { ...(prev.academicAgenda || {}), [activeTerm.id]: nextAg } }), { immediate: true });
+      broadcastLiveSignal('agenda_update', { termId: activeTerm.id, agenda: nextAg });
+      showToast('تم اعتماد وحفظ الأجندة الأكاديمية والإجازات بنجاح ✓', 'success');
+    } else if (aiPreview.kind === 'exam_sched') {
+      const created = (aiPreview.rows || []).filter((r) => r.examDate).map((r) => ({
+        id: uid('esch'), termId: activeTerm.id, subjectId: r.subjectId || matchSubjectIdByName(r.subjectName),
+        scheduleType: r.scheduleType || 'final', examDate: r.examDate, examTime: r.examTime || '10:00',
+        examEndTime: r.examEndTime || '12:00', syllabusNotes: r.syllabusNotes || ''
+      }));
+      if (!created.length) return showToast('لا توجد صفوف صالحة للحفظ', 'warning');
+      updateState((prev) => ({ ...prev, examSchedules: [...created, ...(prev.examSchedules || [])] }), { immediate: true });
+      showToast(`تم اعتماد وإضافة ${created.length} موعد امتحان بنجاح ✓`, 'success');
+    } else {
+      const created = (aiPreview.rows || []).map((r) => ({
+        id: uid('lec'), termId: activeTerm.id, entryType: 'regular',
+        sessionKind: r.sessionKind === 'section' ? 'section' : 'lecture',
+        group: r.group || 'A', section: r.sessionKind === 'section' ? (r.section || '1-2') : '',
+        dayOfWeek: Number(r.dayOfWeek ?? 6), subjectId: r.subjectId || matchSubjectIdByName(r.subjectName),
+        startTime: r.startTime || '09:00', endTime: r.endTime || '10:45',
+        lectureHall: r.lectureHall || '', doctorName: r.doctorName || '', status: 'normal', urgentNote: ''
+      }));
+      if (!created.length) return showToast('لا توجد محاضرات أو سكاشن صالحة للحفظ', 'warning');
+      updateState((prev) => ({ ...prev, lecturesSchedule: [...created, ...(prev.lecturesSchedule || [])] }), { immediate: true });
+      showToast(`تم اعتماد وإضافة ${created.length} محاضرة/سكشن للجدول بنجاح ✓`, 'success');
+    }
+    setAiModalOpen(false);
+    setAiPreview(null);
+    setAiJsonInput('');
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap gap-2">
@@ -487,6 +587,7 @@ export default function AdminSchedulesTab() {
         <button type="button" onClick={() => setSubTab('exam_sched')} className={`px-4 py-2 rounded-xl text-xs font-black ${subTab === 'exam_sched' ? 'bg-kh-gold text-[#0c171b]' : 'glass-card text-slate-400'}`}>🗓️ جداول الامتحانات + ابن الهيثم</button>
         <button type="button" onClick={() => setSubTab('agenda')} className={`px-4 py-2 rounded-xl text-xs font-black ${subTab === 'agenda' ? 'bg-sky-400 text-[#0c171b]' : 'glass-card text-slate-400'}`}>📅 الأجندة الأكاديمية للترم</button>
         <button type="button" onClick={() => setSubTab('daily')} className={`px-4 py-2 rounded-xl text-xs font-black ${subTab === 'daily' ? 'bg-emerald-400 text-[#0c171b]' : 'glass-card text-slate-400'}`}>✨ جدول مذاكرة اليوم</button>
+        <button type="button" onClick={() => { setAiKind(subTab === 'daily' ? 'exam_sched' : subTab); setAiPreview(null); setAiModalOpen(true); }} className="px-4 py-2 rounded-xl text-xs font-black bg-purple-500/20 text-purple-300 border border-purple-500/40 hover:bg-purple-500/30 transition">📷 استيراد ذكي من صورة الجدول / JSON</button>
       </div>
 
       {subTab === 'lectures' && (
@@ -944,6 +1045,7 @@ export default function AdminSchedulesTab() {
                             if (!window.confirm(`حذف خطة «${pl.title}»؟`)) return;
                             updateState((prev) => ({
                               ...prev,
+                              deletedPlanIds: { ...(prev.deletedPlanIds || {}), [pl.id]: Date.now() },
                               dailyStudyPlans: (prev.dailyStudyPlans || []).filter((x) => x.id !== pl.id)
                             }), { immediate: true });
                             if (editPlanId === pl.id) setEditPlanId(null);
@@ -1128,6 +1230,72 @@ export default function AdminSchedulesTab() {
             <button type="submit" className="w-full py-2.5 rounded-xl bg-emerald-500 text-white font-black">حفظ تعديل الإجازة لحظياً ✓</button>
           </form>
         )}
+      </Modal>
+
+      {/* V5.3 Smart Schedule Image / JSON Reader with Editable Review Table */}
+      <Modal open={aiModalOpen} onClose={() => setAiModalOpen(false)} title="📷 استيراد ذكي للجداول من صورة المعهد أو JSON">
+        <div className="space-y-3.5 text-xs">
+          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-[#0d181c]">
+            {[
+              ['lectures', '🏫 محاضرات وسكاشن'],
+              ['exam_sched', '🗓️ ميد / فاينل'],
+              ['agenda', '📅 الأجندة الأكاديمية']
+            ].map(([k, lbl]) => (
+              <button key={k} type="button" onClick={() => { setAiKind(k); setAiPreview(null); }} className={`py-2 rounded-lg font-black ${aiKind === k ? 'bg-purple-500 text-white' : 'text-slate-400'}`}>{lbl}</button>
+            ))}
+          </div>
+
+          <div className="p-3.5 rounded-2xl bg-purple-500/10 border border-purple-500/30 space-y-2">
+            <div className="font-black text-purple-300">1) ارفع صورة الجدول الرسمية (تقرأها دالة Gemini Vision ثم تعرضها لك للمراجعة والتعديل):</div>
+            <label className="px-4 py-2.5 rounded-xl bg-purple-500 text-white font-black inline-flex items-center gap-2 cursor-pointer">
+              <span>{aiBusy ? '⏳ جاري قراءة الصورة بالذكاء الاصطناعي...' : '📷 اختر صورة الجدول الآن'}</span>
+              <input type="file" accept="image/*" disabled={aiBusy} onChange={handleAiImageUpload} className="hidden" />
+            </label>
+          </div>
+
+          <div className="p-3 rounded-2xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] space-y-2">
+            <div className="font-black text-slate-300">أو 2) الصق كود JSON جاهز للاستيراد الفوري:</div>
+            <textarea value={aiJsonInput} onChange={(e) => setAiJsonInput(e.target.value)} rows={3} dir="ltr" placeholder='{"rows":[...]}' className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#081014] border border-slate-200 dark:border-[#243d46] font-mono text-[11px]" />
+            <button type="button" onClick={handleParseAiJson} disabled={!aiJsonInput.trim()} className="px-3.5 py-1.5 rounded-xl bg-kh-accent text-[#0c171b] font-black disabled:opacity-40">معاينة بيانات JSON قبل الحفظ</button>
+          </div>
+
+          {aiPreview && (
+            <div className="p-3.5 rounded-2xl bg-emerald-500/5 border border-emerald-500/35 space-y-3">
+              <div className="font-black text-emerald-400">✅ مراجعة وتعديل البيانات المستخرجة قبل الحفظ ({aiPreview.kind === 'agenda' ? 'الأجندة' : `${(aiPreview.rows || []).length} صف`}):</div>
+              {aiPreview.kind === 'agenda' ? (
+                <div className="grid grid-cols-2 gap-2 max-h-56 overflow-y-auto custom-scroll">
+                  {AGENDA_MILESTONES.map((m) => (
+                    <div key={m.key}>
+                      <label className="block text-[10px] font-black text-slate-400">{m.label}</label>
+                      <input type="date" value={aiPreview.agenda?.[m.key] || ''} onChange={(e) => setAiPreview((p) => ({ ...p, agenda: { ...p.agenda, [m.key]: e.target.value } }))} className="w-full px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-60 overflow-y-auto custom-scroll">
+                  {(aiPreview.rows || []).map((row, idx) => (
+                    <div key={idx} className="p-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] grid grid-cols-2 sm:grid-cols-4 gap-1.5 items-center">
+                      <input value={row.subjectName || ''} onChange={(e) => setAiPreview((p) => ({ ...p, rows: p.rows.map((x, i) => (i === idx ? { ...x, subjectName: e.target.value } : x)) }))} placeholder="المادة" className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
+                      {aiPreview.kind === 'exam_sched' ? (
+                        <>
+                          <input type="date" value={row.examDate || ''} onChange={(e) => setAiPreview((p) => ({ ...p, rows: p.rows.map((x, i) => (i === idx ? { ...x, examDate: e.target.value } : x)) }))} className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
+                          <input type="time" value={row.examTime || ''} onChange={(e) => setAiPreview((p) => ({ ...p, rows: p.rows.map((x, i) => (i === idx ? { ...x, examTime: e.target.value } : x)) }))} className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
+                        </>
+                      ) : (
+                        <>
+                          <input value={row.group || 'A'} onChange={(e) => setAiPreview((p) => ({ ...p, rows: p.rows.map((x, i) => (i === idx ? { ...x, group: e.target.value } : x)) }))} placeholder="مجموعة" className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
+                          <input value={row.lectureHall || ''} onChange={(e) => setAiPreview((p) => ({ ...p, rows: p.rows.map((x, i) => (i === idx ? { ...x, lectureHall: e.target.value } : x)) }))} placeholder="المدرج/القاعة" className="px-2 py-1 rounded-lg bg-white dark:bg-[#081014] border border-slate-300 dark:border-[#243d46] font-bold" />
+                        </>
+                      )}
+                      <button type="button" onClick={() => setAiPreview((p) => ({ ...p, rows: p.rows.filter((_, i) => i !== idx) }))} className="px-2 py-1 rounded-lg bg-rose-500/20 text-rose-400 font-black">حذف الصف</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <button type="button" onClick={handleCommitAiPreview} className="w-full py-2.5 rounded-xl bg-emerald-500 text-white font-black">اعتماد وحفظ جميع البيانات في الجدول ✓</button>
+            </div>
+          )}
+        </div>
       </Modal>
     </div>
   );

@@ -12,8 +12,9 @@ function getRankBadge(avgPct, examsCount) {
 }
 
 export default function LeaderboardPage() {
-  const { state, activeTermSubjects, activeTermSubjectIds, currentUserKey, isAdmin } = useApp();
+  const { state, activeTerm, activeTermSubjects, activeTermSubjectIds, currentUserKey, isAdmin, startExam } = useApp();
   const [subFilter, setSubFilter] = useState('all');
+  const [showSimExams, setShowSimExams] = useState(false);
 
   const rows = useMemo(() => {
     return computeFirstAttemptLeaderboard({
@@ -88,7 +89,51 @@ export default function LeaderboardPage() {
           <span>قانون العدالة في الترتيب: يتم احتساب <strong>المحاولة الأولى فقط</strong> لكل امتحان في النقاط والمراكز (ويمكنك إعادة الامتحان للتدريب دون التأثير على ترتيبك).</span>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        {/* V5.3 Simulation-Only Ranking Notice + Quick CTA */}
+      <div className="glass-card rounded-2xl p-4 border border-amber-500/35 bg-amber-500/5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-extrabold text-amber-200">
+            ⚖️ <span className="text-kh-gold font-black">قاعدة العدالة في الترتيب:</span> يُحتسب الترتيب والنقاط من <strong>أول محاولة في وضع المحاكاة فقط</strong> (التصحيح بعد التسليم) — وضع المذاكرة (التصحيح الفوري) للتدريب فقط ولا يؤثر على الترتيب.
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowSimExams((v) => !v)}
+            className="px-3.5 py-2 rounded-xl bg-kh-gold text-[#0c171b] text-xs font-black shrink-0"
+          >
+            {showSimExams ? 'إخفاء الامتحانات ▲' : '🚀 حل امتحان بنظام المحاكاة'}
+          </button>
+        </div>
+        {showSimExams && (() => {
+          const simExams = (state.exams || []).filter((ex) =>
+            ex.termId === activeTerm?.id && ex.published && (subFilter === 'all' || ex.subjectId === subFilter)
+          );
+          return !simExams.length ? (
+            <div className="text-xs font-bold text-slate-400 py-1">لا توجد امتحانات منشورة متاحة حالياً في هذا التصنيف.</div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+              {simExams.map((ex) => {
+                const sName = state.subjects.find((s) => s.id === ex.subjectId)?.name || '';
+                return (
+                  <button
+                    key={ex.id}
+                    type="button"
+                    onClick={() => startExam(ex, 'exam')}
+                    className="text-right p-3 rounded-xl bg-slate-900/60 border border-kh-accent/35 hover:border-kh-gold transition flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-black text-white truncate">{ex.title}</div>
+                      <div className="text-[10px] font-bold text-slate-400 truncate">{sName} • {(ex.questions || []).length} سؤال</div>
+                    </div>
+                    <span className="px-2 py-1 rounded-lg bg-kh-accent/20 text-kh-accent text-[10px] font-black shrink-0">محاكاة ←</span>
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })()}
+      </div>
+
+      <div className="flex flex-wrap gap-2">
           <button type="button" onClick={() => setSubFilter('all')} className={`px-3.5 py-2 rounded-xl text-xs font-black transition ${subFilter === 'all' ? 'bg-kh-accent text-[#0c171b]' : 'glass-card text-slate-400'}`}>
             🌟 الترتيب العام (كل المواد)
           </button>

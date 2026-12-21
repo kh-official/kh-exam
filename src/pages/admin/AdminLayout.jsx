@@ -20,7 +20,7 @@ export default function AdminLayout() {
     if (t === 'exams' || t === 'lessons' || t === 'upload') return Boolean(perms.manage_exams || perms.publish_exams);
     if (t === 'schedules') return Boolean(perms.manage_schedules);
     if (t === 'academic') return Boolean(perms.manage_academic);
-    if (t === 'notifications') return Boolean(perms.manage_notifications);
+    if (t === 'notifications') return false;
     return false;
   };
   const totalStudents = Object.values(state.users || {}).filter((u) => u.role === 'student').length;

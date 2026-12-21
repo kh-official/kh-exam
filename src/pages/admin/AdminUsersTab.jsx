@@ -12,7 +12,6 @@ const PERM_LABELS = [
   { key: 'publish_exams', label: 'نشر وإخفاء الامتحانات والشروحات مباشرة' },
   { key: 'manage_schedules', label: 'إدارة الجداول الجامعية وخطة اليوم' },
   { key: 'manage_academic', label: 'إدارة فصول المواد المسموح بها فقط' },
-  { key: 'manage_notifications', label: 'إرسال الإشعارات العامة والخاصة' },
 ];
 
 export default function AdminUsersTab() {

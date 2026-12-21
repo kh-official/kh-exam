@@ -48,7 +48,7 @@ serve(async (req) => {
         if (excludeUserKey && r.user_key === String(excludeUserKey).toLowerCase()) return;
         if (groupId && r.muted_groups && r.muted_groups[groupId]) return;
         try {
-          await webpush.sendNotification(r.subscription, payload);
+          await webpush.sendNotification(r.subscription, payload, { TTL: 86400, urgency: 'high' });
           sent += 1;
         } catch (err: any) {
           const code = err?.statusCode || 0;

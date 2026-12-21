@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Search, CalendarDays, CheckCircle2, BookOpen, Clock, MapPin, Sparkles, ArrowLeft, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ARABIC_DAYS, formatTime12h } from '../utils/formatters';
-import { getWeekStartSaturday, isLectureVisibleForWeek, isLectureVisibleForStudent, getAcademicDayStatus } from '../utils/scheduleHelpers';
+import { getWeekStartSaturday, isLectureVisibleForWeek, isLectureVisibleForStudent, getAcademicDayStatus, getActiveQuizWeekLabel } from '../utils/scheduleHelpers';
 import { computeFirstAttemptLeaderboard } from '../utils/grading';
 import ExamCountdownBanner from '../components/common/ExamCountdownBanner';
 
@@ -32,6 +32,7 @@ export default function HomePage() {
 
   const termAgenda = state.academicAgenda?.[activeTerm?.id] || {};
   const todayAcademicStatus = useMemo(() => getAcademicDayStatus(todayIso, termAgenda), [todayIso, termAgenda]);
+  const todayQuizWeekLabel = useMemo(() => getActiveQuizWeekLabel(todayIso, termAgenda), [todayIso, termAgenda]);
 
   // Today's University Lectures (filtered by current week + student's Group & Section)
   const todayLectures = useMemo(() => {
@@ -140,6 +141,11 @@ export default function HomePage() {
                         {lec.lectureHall && <span className="inline-flex items-center gap-1"><MapPin className="w-3 h-3 text-kh-gold" />{lec.lectureHall}</span>}
                         {lec.doctorName && <span>• {lec.doctorName}</span>}
                       </div>
+                      {todayQuizWeekLabel && lec.status !== 'canceled' && (
+                        <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-[11px] font-black text-kh-gold">
+                          <span>📝 يوجد اليوم: {todayQuizWeekLabel} ({lec.sessionKind === 'section' ? 'كويز سكشن' : 'كويز محاضرة'})</span>
+                        </div>
+                      )}
                       {lec.urgentNote && <div className="text-[11px] font-extrabold text-amber-400 mt-1">⚡ {lec.urgentNote}</div>}
                     </div>
                   </div>

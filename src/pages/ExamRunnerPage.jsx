@@ -23,6 +23,8 @@ export default function ExamRunnerPage() {
   const [submittedResult, setSubmittedResult] = useState(null);
   const [reportTarget, setReportTarget] = useState(null);
   const [reportNote, setReportNote] = useState('');
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewFilter, setReviewFilter] = useState('all');
 
   useEffect(() => {
     if (submittedResult || mode === 'study') return;
@@ -67,7 +69,7 @@ export default function ExamRunnerPage() {
         topicStats[topic].correct += 1;
       } else {
         wrongQIds.push(origQi);
-        wrongQuestions.push({ qIdx: origQi, origIdx: origQi, q: q.q, options: q.options, correct: q.correct, explanation: q.explanation || '' });
+        wrongQuestions.push({ qIdx: origQi, origIdx: origQi, examId: exam.id, subjectId: exam.subjectId || '', chapterId: exam.chapterId || '', q: q.q, options: q.options, correct: q.correct, explanation: q.explanation || '' });
       }
     });
     const total = questions.length;
@@ -75,12 +77,13 @@ export default function ExamRunnerPage() {
     const att = {
       id: uid('att'), userKey: currentUserKey, username: currentUser?.username,
       fullName: currentUser?.fullName, studentId: currentUser?.studentId || '',
-      examId: exam.id, examTitle: exam.title, subjectId: exam.subjectId, termId: exam.termId,
+      examId: exam.id, examTitle: exam.title, subjectId: exam.subjectId, chapterId: exam.chapterId || '', termId: exam.termId,
+      mode: mode || 'exam',
       correct, total, pct, durationSec: Math.round((Date.now() - activeExamSession.startedAt) / 1000),
       wrongQIds, wrongQuestions, createdAt: new Date().toISOString()
     };
     recordExamAttempt(att);
-    setSubmittedResult({ att, topicStats, wrongQuestions });
+    setSubmittedResult({ att, topicStats, wrongQuestions, finalAnswers: { ...finalAns } });
   };
 
   const toggleBookmark = (q, qi) => {
@@ -91,7 +94,7 @@ export default function ExamRunnerPage() {
       const cur = prev.bookmarks?.[currentUserKey] || [];
       const next = exists
         ? cur.filter((b) => !(b.examId === exam.id && b.qIdx === origQi))
-        : [{ id: uid('bm'), examId: exam.id, examTitle: exam.title, qIdx: origQi, origIdx: origQi, q: q.q, options: q.options, correct: q.correct, explanation: q.explanation || '' }, ...cur];
+        : [{ id: uid('bm'), examId: exam.id, examTitle: exam.title, subjectId: exam.subjectId || '', chapterId: exam.chapterId || '', qIdx: origQi, origIdx: origQi, q: q.q, options: q.options, correct: q.correct, explanation: q.explanation || '' }, ...cur];
       return { ...prev, bookmarks: { ...(prev.bookmarks || {}), [currentUserKey]: next } };
     });
     showToast(exists ? 'تمت إزالة السؤال من المحفوظات' : 'تم حفظ السؤال للمراجعة لاحقاً 🔖', 'info');
@@ -153,8 +156,13 @@ export default function ExamRunnerPage() {
           <div className="lg:col-span-6 glass-card rounded-3xl p-6 text-center sm:text-right space-y-3">
             <div className="text-4xl font-black font-latin text-kh-accent">{att.pct}%</div>
             <div className="text-xl font-black">التقدير: <span className="text-kh-gold">{grade.label} ★</span></div>
-            <div className="text-xs font-bold text-slate-400">الإجابات الصحيحة: {att.correct} من {att.total} • يُحتسب في الترتيب المحاولة الأولى فقط ⚖️</div>
+            <div className="text-xs font-bold text-slate-400">
+              الإجابات الصحيحة: {att.correct} من {att.total} • {att.mode === 'study' ? '📖 وضع المذاكرة (تدريب فوري — لا يُحتسب في الترتيب)' : '⚖️ وضع المحاكاة — يُحتسب في الترتيب المحاولة الأولى فقط'}
+            </div>
             <div className="flex flex-wrap gap-2 pt-2">
+              <button type="button" onClick={() => { setReviewFilter('all'); setReviewOpen(true); }} className="px-3.5 py-2 rounded-xl bg-sky-500/20 text-sky-300 border border-sky-500/35 text-xs font-black inline-flex items-center gap-1">
+                <span>📋 مراجعة الامتحان كاملاً ({questions.length})</span>
+              </button>
               {wrongQuestions.length > 0 && (
                 <>
                   <button type="button" onClick={() => startExam({ ...exam, title: `إعادة أخطاء: ${exam.title}` }, 'study', wrongQuestions)} className="px-3.5 py-2 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black inline-flex items-center gap-1"><RotateCcw className="w-3.5 h-3.5" /><span>إعادة حل الأخطاء ({wrongQuestions.length})</span></button>
@@ -181,6 +189,85 @@ export default function ExamRunnerPage() {
             </div>
           </div>
         </div>
+
+        {/* V5.3 Full Simulation Exam Review Modal (All / Wrong / Correct / Bookmarked) */}
+        <Modal open={reviewOpen} onClose={() => setReviewOpen(false)} title={`📋 مراجعة ورقة الإجابة — ${exam.title}`}>
+          {(() => {
+            const myBms = state.bookmarks?.[currentUserKey] || [];
+            const finalAnsMap = submittedResult.finalAnswers || {};
+            const enriched = questions.map((item, qi) => {
+              const oIdx = typeof item.origIdx === 'number' ? item.origIdx : qi;
+              const chosenIdx = finalAnsMap[qi];
+              const isCorrect = chosenIdx === item.correct;
+              const isBm = myBms.some((b) => b.examId === exam.id && b.qIdx === oIdx);
+              return { item, qi, oIdx, chosenIdx, isCorrect, isBm };
+            });
+            const counts = {
+              all: enriched.length,
+              wrong: enriched.filter((x) => !x.isCorrect).length,
+              correct: enriched.filter((x) => x.isCorrect).length,
+              bookmarked: enriched.filter((x) => x.isBm).length
+            };
+            const list = enriched.filter((x) => {
+              if (reviewFilter === 'wrong') return !x.isCorrect;
+              if (reviewFilter === 'correct') return x.isCorrect;
+              if (reviewFilter === 'bookmarked') return x.isBm;
+              return true;
+            });
+            return (
+              <div className="space-y-3 text-xs">
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    ['all', `الكل (${counts.all})`],
+                    ['wrong', `❌ الخاطئة (${counts.wrong})`],
+                    ['correct', `✅ الصحيحة (${counts.correct})`],
+                    ['bookmarked', `🔖 للمراجعة (${counts.bookmarked})`]
+                  ].map(([fk, lbl]) => (
+                    <button
+                      key={fk}
+                      type="button"
+                      onClick={() => setReviewFilter(fk)}
+                      className={`px-3 py-1.5 rounded-xl font-black transition ${reviewFilter === fk ? 'bg-kh-accent text-[#0c171b]' : 'bg-slate-200 dark:bg-[#192d35] text-slate-400'}`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                {!list.length ? (
+                  <div className="text-center py-6 font-bold text-slate-400">لا توجد أسئلة في هذا التصنيف.</div>
+                ) : (
+                  <div className="space-y-2.5 max-h-[60vh] overflow-y-auto custom-scroll pl-1">
+                    {list.map(({ item, qi, chosenIdx, isCorrect, isBm }) => (
+                      <div key={qi} className={`p-3.5 rounded-2xl border space-y-1.5 ${isCorrect ? 'bg-emerald-500/5 border-emerald-500/30' : 'bg-rose-500/5 border-rose-500/35'}`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-black text-slate-300">سؤال #{qi + 1} {item.topic ? `• ${item.topic}` : ''}</span>
+                          <div className="flex items-center gap-1.5">
+                            {isBm && <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-kh-gold text-[10px] font-black">🔖 محفوظ</span>}
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${isCorrect ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'}`}>
+                              {isCorrect ? '✅ صحيحة' : '❌ خاطئة'}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="font-black text-white">{item.q}</div>
+                        <div className={`font-bold ${isCorrect ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          إجابتك: {chosenIdx !== undefined ? ((item.options || [])[chosenIdx] || '—') : 'لم تُجب'}
+                        </div>
+                        {!isCorrect && (
+                          <div className="font-bold text-emerald-400">
+                            الإجابة الصحيحة: {(item.options || [])[item.correct] || '—'}
+                          </div>
+                        )}
+                        {item.explanation && (
+                          <div className="text-[11px] font-bold text-amber-200/90 pt-0.5">💡 الشرح: {item.explanation}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </Modal>
       </div>
     );
   }

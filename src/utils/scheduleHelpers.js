@@ -309,3 +309,23 @@ export function getUpcomingHolidayNeedingPrompt(termAgenda = {}, todayIso) {
   }
   return null;
 }
+
+/**
+ * V5.3 Dynamic Quiz-Week Detector:
+ * Uses quiz1Start / quiz2Start from Academic Agenda as a 6-day window trigger;
+ * UI attaches the badge ONLY to the student's actual scheduled lectures & sections that day (ignoring Rest days).
+ */
+export function getActiveQuizWeekLabel(dateIso, termAgenda = {}) {
+  if (!dateIso || !termAgenda) return '';
+  const inWindow = (startIso, days = 6) => {
+    if (!startIso) return false;
+    const s = new Date(`${startIso}T00:00:00`);
+    const d = new Date(`${dateIso}T00:00:00`);
+    if (Number.isNaN(s.getTime()) || Number.isNaN(d.getTime())) return false;
+    const diffDays = Math.floor((d.getTime() - s.getTime()) / 86400000);
+    return diffDays >= 0 && diffDays < days;
+  };
+  if (inWindow(termAgenda.quiz1Start, 6)) return 'اختبار مصغر أول';
+  if (inWindow(termAgenda.quiz2Start, 6)) return 'اختبار مصغر ثان';
+  return '';
+}

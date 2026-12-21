@@ -752,19 +752,47 @@ export function AppProvider({ children }) {
     );
   }, [state.notifications, currentUserKey, isSuperAdmin]);
 
+  // V5.3: Auto-resync Web Push subscription on app load so tokens stay fresh across updates
+  useEffect(() => {
+    if (!currentUserKey || !phoneNotifEnabled) return;
+    if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') return;
+    subscribeDeviceToWebPush(currentUserKey, mutedChatGroups).catch(() => {});
+  }, [currentUserKey, phoneNotifEnabled]);
+
+  const [localReadTick, setLocalReadTick] = useState(0);
+  const effectiveReadMap = useMemo(() => {
+    const out = { ...(state.readNotifs?.[currentUserKey] || {}) };
+    const uIds = state.users?.[currentUserKey]?.readNotifIds;
+    if (Array.isArray(uIds)) uIds.forEach((id) => { out[id] = true; });
+    if (currentUserKey && typeof localStorage !== 'undefined') {
+      try {
+        const saved = JSON.parse(localStorage.getItem(`kh_read_notifs_${currentUserKey}`) || '{}');
+        Object.assign(out, saved);
+      } catch {}
+    }
+    return out;
+  }, [state.readNotifs, state.users, currentUserKey, localReadTick]);
+
   const unreadNotifCount = useMemo(() => {
-    const readMap = state.readNotifs?.[currentUserKey] || {};
-    return visibleNotifications.filter((n) => !readMap[n.id]).length;
-  }, [visibleNotifications, state.readNotifs, currentUserKey]);
+    return visibleNotifications.filter((n) => !effectiveReadMap[n.id]).length;
+  }, [visibleNotifications, effectiveReadMap]);
 
   const markAllNotifsRead = useCallback(() => {
     if (!currentUserKey) return;
+    const nextRead = { ...effectiveReadMap };
+    visibleNotifications.forEach((n) => { nextRead[n.id] = true; });
+    try { localStorage.setItem(`kh_read_notifs_${currentUserKey}`, JSON.stringify(nextRead)); } catch {}
+    setLocalReadTick((t) => t + 1);
+    const idList = Object.keys(nextRead).slice(-200);
     updateState((prev) => {
-      const readMap = { ...(prev.readNotifs?.[currentUserKey] || {}) };
-      visibleNotifications.forEach((n) => { readMap[n.id] = true; });
-      return { ...prev, readNotifs: { ...prev.readNotifs, [currentUserKey]: readMap } };
-    });
-  }, [currentUserKey, visibleNotifications, updateState]);
+      const curU = prev.users?.[currentUserKey];
+      return {
+        ...prev,
+        readNotifs: { ...prev.readNotifs, [currentUserKey]: nextRead },
+        users: curU ? { ...prev.users, [currentUserKey]: { ...curU, readNotifIds: idList } } : prev.users
+      };
+    }, { immediate: true });
+  }, [currentUserKey, visibleNotifications, effectiveReadMap, updateState]);
 
   const openSubject = useCallback((subId) => {
     setReturnTarget(null);
@@ -817,7 +845,7 @@ export function AppProvider({ children }) {
     login, logout, addNotification, updateLinkedNotification,
     isLessonCompleted, isExamUnlockedByLesson, isExamVisibleToStudent,
     markLessonCompleted, saveLessonLastPage, recordExamAttempt,
-    visibleNotifications, unreadNotifCount, unreadChatCount, markAllNotifsRead,
+    visibleNotifications, unreadNotifCount, unreadChatCount, markAllNotifsRead, effectiveReadMap,
     openSubject, openLesson, startExam
   };
 

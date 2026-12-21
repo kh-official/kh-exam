@@ -26,7 +26,7 @@ export default function Sidebar() {
   const canExams = isSuperAdmin || Boolean(perms.manage_exams || perms.publish_exams);
   const canSchedules = isSuperAdmin || Boolean(perms.manage_schedules);
   const canAcademic = isSuperAdmin || Boolean(perms.manage_academic);
-  const canNotifs = isSuperAdmin || Boolean(perms.manage_notifications);
+  const canNotifs = isSuperAdmin;
 
   const adminNav = [
     ...(canExams ? [

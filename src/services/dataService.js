@@ -725,10 +725,36 @@ function mergeStateBeforeCloudPush(remoteData, localPayload) {
   // 5. Admin-owned content: ONLY Admin can overwrite subjects/lessons/exams/schedules/agenda/config/notifications!
   //    A student's stale browser ALWAYS preserves the cloud's latest published content!
   let base;
+  // V5.3 Stale Admin / Sub-Admin Protection: smart-merge lessons, exams, dailyStudyPlans & notifications by id + updatedAt
+  const smartMergeById = (remoteArr = [], localArr = [], deletedMap = {}) => {
+    const map = new Map();
+    (remoteArr || []).forEach((item) => {
+      if (item && item.id && !deletedMap[item.id]) map.set(item.id, item);
+    });
+    (localArr || []).forEach((item) => {
+      if (!item || !item.id || deletedMap[item.id]) return;
+      const prev = map.get(item.id);
+      if (!prev) {
+        map.set(item.id, item);
+      } else {
+        const pTs = prev.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+        const lTs = item.updatedAt ? new Date(item.updatedAt).getTime() : 0;
+        map.set(item.id, lTs >= pTs ? item : prev);
+      }
+    });
+    return Array.from(map.values());
+  };
+
   if (isAdminActor) {
+    const mergedLessons = smartMergeById(remoteData.lessons, localPayload.lessons, deletedLessonIds);
+    const mergedExams = smartMergeById(remoteData.exams, localPayload.exams, deletedExamIds);
+    const mergedPlans = smartMergeById(remoteData.dailyStudyPlans, localPayload.dailyStudyPlans, localPayload.deletedPlanIds || {});
     base = {
       ...remoteData,
       ...localPayload,
+      lessons: mergedLessons,
+      exams: mergedExams,
+      dailyStudyPlans: mergedPlans,
       users: mergedUsers,
       deletedUsers,
       deletedLessonIds,

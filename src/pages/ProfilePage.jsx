@@ -17,25 +17,54 @@ export default function ProfilePage() {
   const [useCodeInstead, setUseCodeInstead] = useState(false);
   const [resetCodeIn, setResetCodeIn] = useState('');
 
+  const [mistakeSubId, setMistakeSubId] = useState('all');
+  const [mistakeChapId, setMistakeChapId] = useState('all');
+  const [bmSubId, setBmSubId] = useState('all');
+  const [bmChapId, setBmChapId] = useState('all');
+
   const myAttempts = (state.attempts || []).filter((a) => a.userKey === currentUserKey);
-  const myMistakes = state.mistakes?.[currentUserKey] || [];
-  const myBookmarks = state.bookmarks?.[currentUserKey] || [];
+  const examById = Object.fromEntries((state.exams || []).map((ex) => [ex.id, ex]));
+  const enrichItem = (item) => {
+    if (item?.subjectId) return item;
+    const ex = item?.examId ? examById[item.examId] : (state.exams || []).find((e) => (e.questions || []).some((q) => q.q === item?.q));
+    return ex ? { ...item, subjectId: ex.subjectId || '', chapterId: item.chapterId || ex.chapterId || '' } : item;
+  };
+  const myMistakes = (state.mistakes?.[currentUserKey] || []).map(enrichItem);
+  const myBookmarks = (state.bookmarks?.[currentUserKey] || []).map(enrichItem);
+
+  const mistakeSubjects = (state.subjects || []).filter((s) => myMistakes.some((m) => m.subjectId === s.id));
+  const selectedMistakeSub = mistakeSubjects.find((s) => s.id === mistakeSubId);
+  const filteredMistakes = myMistakes.filter((m) =>
+    (mistakeSubId === 'all' || m.subjectId === mistakeSubId) &&
+    (mistakeSubId === 'all' || mistakeChapId === 'all' || m.chapterId === mistakeChapId)
+  );
+
+  const bmSubjects = (state.subjects || []).filter((s) => myBookmarks.some((b) => b.subjectId === s.id));
+  const selectedBmSub = bmSubjects.find((s) => s.id === bmSubId);
+  const filteredBookmarks = myBookmarks.filter((b) =>
+    (bmSubId === 'all' || b.subjectId === bmSubId) &&
+    (bmSubId === 'all' || bmChapId === 'all' || b.chapterId === bmChapId)
+  );
 
   const handlePracticeMistakes = () => {
-    if (!myMistakes.length) return;
-    startExam({ id: 'mistake_bank', title: 'تدريب بنك أخطائي المتراكمة', subjectId: '', termId: '', durationMin: 20, questions: myMistakes }, 'study', myMistakes);
+    if (!filteredMistakes.length) return;
+    const lbl = selectedMistakeSub ? ` — ${selectedMistakeSub.name}` : '';
+    startExam({ id: 'mistake_bank', title: `تدريب بنك أخطائي${lbl}`, subjectId: mistakeSubId === 'all' ? '' : mistakeSubId, termId: activeTerm?.id || '', durationMin: 20, questions: filteredMistakes }, 'study', filteredMistakes);
   };
 
   const handlePracticeBookmarks = () => {
-    if (!myBookmarks.length) return;
-    startExam({ id: 'bookmarks_bank', title: 'تدريب أسئلتي المحفوظة', subjectId: '', termId: '', durationMin: 20, questions: myBookmarks }, 'study', myBookmarks);
+    if (!filteredBookmarks.length) return;
+    const lbl = selectedBmSub ? ` — ${selectedBmSub.name}` : '';
+    startExam({ id: 'bookmarks_bank', title: `تدريب أسئلتي المحفوظة${lbl}`, subjectId: bmSubId === 'all' ? '' : bmSubId, termId: activeTerm?.id || '', durationMin: 20, questions: filteredBookmarks }, 'study', filteredBookmarks);
   };
 
   const printMistakesSheet = () => {
+    if (!filteredMistakes.length) return;
     const w = window.open('', '_blank', 'width=850,height=650');
     if (!w) return;
-    const html = myMistakes.map((m, i) => `<div style="border:1px solid #cbd5e1;border-radius:12px;padding:12px;margin-bottom:10px"><strong>${i + 1}) ${m.q}</strong><div style="color:#059669;margin-top:6px">✅ الصحيح: ${(m.options || [])[m.correct] || ''}</div>${m.explanation ? `<div style="color:#92400e;font-size:12px;margin-top:4px">💡 ${m.explanation}</div>` : ''}</div>`).join('');
-    w.document.write(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>ملخص أخطائي — KH EXAM</title><style>body{font-family:Cairo,Tahoma,sans-serif;padding:24px;max-width:820px;margin:0 auto}@media print{.no-print{display:none}}</style></head><body><h2>KH EXAM — ملخص مراجعة أخطائي (${myMistakes.length} سؤال)</h2><button class="no-print" onclick="window.print()" style="margin-bottom:16px;padding:8px 18px;background:#4ead8a;border:none;border-radius:8px;font-weight:bold;cursor:pointer">🖨️ طباعة / حفظ PDF</button>${html}</body></html>`);
+    const lbl = selectedMistakeSub ? ` — ${selectedMistakeSub.name}` : '';
+    const html = filteredMistakes.map((m, i) => `<div style="border:1px solid #cbd5e1;border-radius:12px;padding:12px;margin-bottom:10px"><strong>${i + 1}) ${m.q}</strong><div style="color:#059669;margin-top:6px">✅ الصحيح: ${(m.options || [])[m.correct] || ''}</div>${m.explanation ? `<div style="color:#92400e;font-size:12px;margin-top:4px">💡 ${m.explanation}</div>` : ''}</div>`).join('');
+    w.document.write(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>ملخص أخطائي — KH EXAM</title><style>body{font-family:Cairo,Tahoma,sans-serif;padding:24px;max-width:820px;margin:0 auto}@media print{.no-print{display:none}}</style></head><body><h2>KH EXAM — ملخص مراجعة أخطائي${lbl} (${filteredMistakes.length} سؤال)</h2><button class="no-print" onclick="window.print()" style="margin-bottom:16px;padding:8px 18px;background:#4ead8a;border:none;border-radius:8px;font-weight:bold;cursor:pointer">🖨️ طباعة / حفظ PDF</button>${html}</body></html>`);
     w.document.close();
   };
 
@@ -169,19 +198,65 @@ export default function ProfilePage() {
         </div>
       )}
 
-      {/* Mistake Bank + Print Sheet & Bookmarks */}
+      {/* Mistake Bank + Print Sheet & Bookmarks (V5.3 Subject + Chapter Filter) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="glass-card rounded-2xl p-4 border border-rose-500/30 space-y-3">
-          <div className="font-black text-sm flex items-center gap-2 text-rose-400"><Target className="w-4 h-4" /><span>بنك أخطائي ({myMistakes.length} سؤال)</span></div>
+          <div className="font-black text-sm flex items-center gap-2 text-rose-400"><Target className="w-4 h-4" /><span>بنك أخطائي ({filteredMistakes.length} من {myMistakes.length} سؤال)</span></div>
+          {myMistakes.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap gap-1.5">
+                <button type="button" onClick={() => { setMistakeSubId('all'); setMistakeChapId('all'); }} className={`px-2.5 py-1 rounded-lg text-[11px] font-black ${mistakeSubId === 'all' ? 'bg-rose-500 text-white' : 'bg-slate-200 dark:bg-[#192d35] text-slate-400'}`}>
+                  كل المواد ({myMistakes.length})
+                </button>
+                {mistakeSubjects.map((s) => (
+                  <button key={s.id} type="button" onClick={() => { setMistakeSubId(s.id); setMistakeChapId('all'); }} className={`px-2.5 py-1 rounded-lg text-[11px] font-black ${mistakeSubId === s.id ? 'bg-rose-500 text-white' : 'bg-slate-200 dark:bg-[#192d35] text-slate-400'}`}>
+                    {s.name} ({myMistakes.filter((m) => m.subjectId === s.id).length})
+                  </button>
+                ))}
+              </div>
+              {selectedMistakeSub && (selectedMistakeSub.chapters || []).length > 0 && (
+                <select value={mistakeChapId} onChange={(e) => setMistakeChapId(e.target.value)} className="w-full px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-rose-500/30 text-[11px] font-bold">
+                  <option value="all">كل فصول {selectedMistakeSub.name} ({myMistakes.filter((m) => m.subjectId === selectedMistakeSub.id).length} سؤال)</option>
+                  {(selectedMistakeSub.chapters || []).map((ch) => {
+                    const cnt = myMistakes.filter((m) => m.subjectId === selectedMistakeSub.id && m.chapterId === ch.id).length;
+                    return <option key={ch.id} value={ch.id}>{ch.title} ({cnt} سؤال)</option>;
+                  })}
+                </select>
+              )}
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
-            <button type="button" disabled={!myMistakes.length} onClick={handlePracticeMistakes} className="px-3.5 py-2 rounded-xl bg-rose-500 text-white text-xs font-black disabled:opacity-40">تدرب على أخطائي 🚀</button>
-            <button type="button" disabled={!myMistakes.length} onClick={printMistakesSheet} className="px-3.5 py-2 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black inline-flex items-center gap-1 disabled:opacity-40"><Printer className="w-3.5 h-3.5" /><span>طباعة ملخص أخطائي</span></button>
+            <button type="button" disabled={!filteredMistakes.length} onClick={handlePracticeMistakes} className="px-3.5 py-2 rounded-xl bg-rose-500 text-white text-xs font-black disabled:opacity-40">تدرب على أخطائي ({filteredMistakes.length}) 🚀</button>
+            <button type="button" disabled={!filteredMistakes.length} onClick={printMistakesSheet} className="px-3.5 py-2 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black inline-flex items-center gap-1 disabled:opacity-40"><Printer className="w-3.5 h-3.5" /><span>طباعة الملخص</span></button>
           </div>
         </div>
 
         <div className="glass-card rounded-2xl p-4 border border-amber-500/30 space-y-3">
-          <div className="font-black text-sm flex items-center gap-2 text-kh-gold"><Bookmark className="w-4 h-4" /><span>الأسئلة المحفوظة ({myBookmarks.length} سؤال)</span></div>
-          <button type="button" disabled={!myBookmarks.length} onClick={handlePracticeBookmarks} className="px-3.5 py-2 rounded-xl bg-kh-gold text-[#0c171b] text-xs font-black disabled:opacity-40">مراجعة أسئلتي المحفوظة 🔖</button>
+          <div className="font-black text-sm flex items-center gap-2 text-kh-gold"><Bookmark className="w-4 h-4" /><span>الأسئلة المحفوظة ({filteredBookmarks.length} من {myBookmarks.length} سؤال)</span></div>
+          {myBookmarks.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap gap-1.5">
+                <button type="button" onClick={() => { setBmSubId('all'); setBmChapId('all'); }} className={`px-2.5 py-1 rounded-lg text-[11px] font-black ${bmSubId === 'all' ? 'bg-kh-gold text-[#0c171b]' : 'bg-slate-200 dark:bg-[#192d35] text-slate-400'}`}>
+                  كل المواد ({myBookmarks.length})
+                </button>
+                {bmSubjects.map((s) => (
+                  <button key={s.id} type="button" onClick={() => { setBmSubId(s.id); setBmChapId('all'); }} className={`px-2.5 py-1 rounded-lg text-[11px] font-black ${bmSubId === s.id ? 'bg-kh-gold text-[#0c171b]' : 'bg-slate-200 dark:bg-[#192d35] text-slate-400'}`}>
+                    {s.name} ({myBookmarks.filter((b) => b.subjectId === s.id).length})
+                  </button>
+                ))}
+              </div>
+              {selectedBmSub && (selectedBmSub.chapters || []).length > 0 && (
+                <select value={bmChapId} onChange={(e) => setBmChapId(e.target.value)} className="w-full px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/30 text-[11px] font-bold">
+                  <option value="all">كل فصول {selectedBmSub.name} ({myBookmarks.filter((b) => b.subjectId === selectedBmSub.id).length} سؤال)</option>
+                  {(selectedBmSub.chapters || []).map((ch) => {
+                    const cnt = myBookmarks.filter((b) => b.subjectId === selectedBmSub.id && b.chapterId === ch.id).length;
+                    return <option key={ch.id} value={ch.id}>{ch.title} ({cnt} سؤال)</option>;
+                  })}
+                </select>
+              )}
+            </div>
+          )}
+          <button type="button" disabled={!filteredBookmarks.length} onClick={handlePracticeBookmarks} className="px-3.5 py-2 rounded-xl bg-kh-gold text-[#0c171b] text-xs font-black disabled:opacity-40">مراجعة أسئلتي المحفوظة ({filteredBookmarks.length}) 🔖</button>
         </div>
       </div>
 
@@ -198,20 +273,22 @@ export default function ProfilePage() {
             ) : (
               <button type="button" onClick={handleEnableBiometric} className="px-3.5 py-2 rounded-xl bg-sky-500/15 text-sky-300 text-xs font-black inline-flex items-center gap-1"><Fingerprint className="w-3.5 h-3.5" /><span>{currentUser?.role === 'sub_admin' ? 'تفعيل البصمة (خطوة 2)' : 'تفعيل الدخول السريع بالبصمة'}</span></button>
             )}
-            {phoneNotifPerm !== 'unsupported' && (
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await togglePhoneNotifications();
-                  if (res === 'granted') showToast('تم تشغيل إشعارات الهاتف بنجاح 🔔✓', 'success');
-                  else if (res === 'disabled') showToast('تم إيقاف إشعارات الهاتف على هذا الجهاز 🔕', 'info');
-                  else if (res === 'denied') showToast('يرجى السماح بالإشعارات من إعدادات المتصفح', 'warning');
-                }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-black inline-flex items-center gap-1 ${phoneNotifEnabled ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-kh-gold'}`}
-              >
-                <span>{phoneNotifEnabled ? '🔔 إشعارات الهاتف: شغّالة (إيقاف)' : '🔕 تفعيل إشعارات الهاتف'}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={async () => {
+                if (phoneNotifPerm === 'unsupported') {
+                  showToast('📱 لتفعيل الإشعارات على الآيفون: اضغط مشاركة ⬆️ ← «إضافة إلى الشاشة الرئيسية» ثم افتح التطبيق من الأيقونة (وعلى أندرويد افتح الرابط في Chrome)', 'info');
+                  return;
+                }
+                const res = await togglePhoneNotifications();
+                if (res === 'granted') showToast('تم تشغيل إشعارات الهاتف بنجاح 🔔✓', 'success');
+                else if (res === 'disabled') showToast('تم إيقاف إشعارات الهاتف على هذا الجهاز 🔕', 'info');
+                else if (res === 'denied') showToast('يرجى السماح بالإشعارات من إعدادات المتصفح', 'warning');
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs font-black inline-flex items-center gap-1 ${phoneNotifPerm === 'unsupported' ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30' : phoneNotifEnabled ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-kh-gold'}`}
+            >
+              <span>{phoneNotifPerm === 'unsupported' ? '📱 تفعيل إشعارات الهاتف (اضغط للطريقة)' : phoneNotifEnabled ? '🔔 إشعارات الهاتف: شغّالة (إيقاف)' : '🔕 تفعيل إشعارات الهاتف'}</span>
+            </button>
           </div>
           {shownRecCode && <div className="p-3 rounded-xl bg-kh-accent/15 text-kh-accent font-black font-latin text-center text-lg tracking-widest">رمزك السداسي: {shownRecCode}</div>}
         </form>

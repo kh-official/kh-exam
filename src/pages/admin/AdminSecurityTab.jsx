@@ -170,26 +170,28 @@ export default function AdminSecurityTab() {
   return (
     <div className="space-y-5">
       {/* Admin Phone Push Notifications Toggle */}
-      {phoneNotifPerm !== 'unsupported' && (
-        <div className="glass-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-3 border border-kh-accent/35">
-          <div>
-            <h3 className="font-black text-sm flex items-center gap-1.5"><Bell className="w-4 h-4 text-kh-accent" /><span>🔔 إشعارات هاتف الأدمن (الرسائل المباشرة وطلبات الدخول)</span></h3>
-            <p className="text-xs font-bold text-slate-400 mt-0.5">فعّلها لتصلك تنبيهات فورية على موبايلك عند مراسلة أي طالب لك حتى لو التطبيق مقفول — ويمكنك إيقافها أو تشغيلها في أي وقت.</p>
-          </div>
-          <button
-            type="button"
-            onClick={async () => {
-              const res = await togglePhoneNotifications();
-              if (res === 'granted') showToast('تم تشغيل إشعارات هاتف الأدمن بنجاح 🔔✓', 'success');
-              else if (res === 'disabled') showToast('تم إيقاف إشعارات هاتف الأدمن 🔕', 'info');
-              else if (res === 'denied') showToast('يرجى السماح بالإشعارات من إعدادات المتصفح', 'warning');
-            }}
-            className={`px-4 py-2.5 rounded-xl text-xs font-black transition ${phoneNotifEnabled ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-kh-accent text-[#0c171b]'}`}
-          >
-            {phoneNotifEnabled ? '🔔 شغّالة على هذا الجهاز (اضغط للإيقاف)' : '🔕 تفعيل إشعارات هاتف الأدمن'}
-          </button>
+      <div className="glass-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-3 border border-kh-accent/35">
+        <div>
+          <h3 className="font-black text-sm flex items-center gap-1.5"><Bell className="w-4 h-4 text-kh-accent" /><span>🔔 إشعارات هاتف الأدمن (الرسائل المباشرة وطلبات الدخول)</span></h3>
+          <p className="text-xs font-bold text-slate-400 mt-0.5">فعّلها لتصلك تنبيهات فورية على موبايلك عند مراسلة أي طالب لك حتى لو التطبيق مقفول — ويمكنك إيقافها أو تشغيلها في أي وقت.</p>
         </div>
-      )}
+        <button
+          type="button"
+          onClick={async () => {
+            if (phoneNotifPerm === 'unsupported') {
+              showToast('📱 لتفعيل الإشعارات على الآيفون: اضغط مشاركة ⬆️ ← «إضافة إلى الشاشة الرئيسية» ثم افتح التطبيق من الأيقونة', 'info');
+              return;
+            }
+            const res = await togglePhoneNotifications();
+            if (res === 'granted') showToast('تم تشغيل إشعارات هاتف الأدمن بنجاح 🔔✓', 'success');
+            else if (res === 'disabled') showToast('تم إيقاف إشعارات هاتف الأدمن 🔕', 'info');
+            else if (res === 'denied') showToast('يرجى السماح بالإشعارات من إعدادات المتصفح', 'warning');
+          }}
+          className={`px-4 py-2.5 rounded-xl text-xs font-black transition ${phoneNotifPerm === 'unsupported' ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40' : phoneNotifEnabled ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-kh-accent text-[#0c171b]'}`}
+        >
+          {phoneNotifPerm === 'unsupported' ? '📱 طريقة تفعيل إشعارات الآيفون' : phoneNotifEnabled ? '🔔 شغّالة على هذا الجهاز (اضغط للإيقاف)' : '🔕 تفعيل إشعارات هاتف الأدمن'}
+        </button>
+      </div>
 
       {/* Full JSON Backup & Auto-Backup Restore (Moved to Security & Protection Tab) */}
       <div className="glass-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-3 border border-amber-500/30">
