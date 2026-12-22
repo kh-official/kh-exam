@@ -14,6 +14,18 @@ const PERM_LABELS = [
   { key: 'manage_academic', label: 'إدارة فصول المواد المسموح بها فقط' },
 ];
 
+function formatDateTime12h(dtStr = '') {
+  if (!dtStr) return '';
+  const dt = new Date(dtStr);
+  if (Number.isNaN(dt.getTime())) return dtStr.replace('T', ' ');
+  const y = dt.getFullYear(), m = String(dt.getMonth() + 1).padStart(2, '0'), d = String(dt.getDate()).padStart(2, '0');
+  let h = dt.getHours();
+  const min = String(dt.getMinutes()).padStart(2, '0');
+  const ampm = h >= 12 ? 'م' : 'ص';
+  h = h % 12 || 12;
+  return `${y}-${m}-${d} • ${h}:${min} ${ampm}`;
+}
+
 export default function AdminUsersTab() {
   const { state, updateState, isSuperAdmin, activeTerm, activeTermSubjects, addNotification, showToast } = useApp();
   const [filter, setFilter] = useState('student');
@@ -95,7 +107,8 @@ export default function AdminUsersTab() {
     if (mSchedNotify) {
       addNotification({
         title: '⏰ تنبيه: صيانة مجدولة للمنصة',
-        message: `ستدخل منصة KH EXAM وضع الصيانة والتحديث يوم ${mSchedStart.replace('T', ' الساعة ')}${mSchedEnd ? ` حتى ${mSchedEnd.replace('T', ' الساعة ')}` : ''}. يرجى إنهاء امتحاناتكم قبل هذا الموعد.`
+        allowDuringMaintenance: true,
+        message: `ستدخل منصة KH EXAM وضع الصيانة والتحديث (${formatDateTime12h(mSchedStart)})${mSchedEnd ? ` حتى (${formatDateTime12h(mSchedEnd)})` : ''}. يرجى إنهاء امتحاناتكم قبل هذا الموعد.`
       });
     }
     showToast('تمت جدولة وضع الصيانة بنجاح ⏰✓', 'success');
@@ -315,8 +328,8 @@ export default function AdminUsersTab() {
     <div className="space-y-5">
       {/* Master Access Controls: Registration Open/Close & Site Maintenance Mode (Exclusive to KH) */}
       {isSuperAdmin && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="glass-card rounded-3xl p-5 flex items-center justify-between gap-3 border border-slate-200 dark:border-[#243d46]">
+        <div className="space-y-4">
+          <div className="glass-card rounded-3xl px-5 py-4 flex flex-wrap items-center justify-between gap-3 border border-slate-200 dark:border-[#243d46]">
             <div>
               <div className="font-black text-sm">قفل / فتح تسجيل الطلاب الجدد</div>
               <div className="text-[11px] font-bold text-slate-400 mt-0.5">التحكم الفوري في إتاحة أو إغلاق إنشاء حسابات جديدة</div>
@@ -373,7 +386,7 @@ export default function AdminUsersTab() {
                 <span className="font-black text-kh-gold">⏰ جدولة وضع الصيانة تلقائياً</span>
                 {maintSched?.startAt && (
                   <span className="px-2.5 py-0.5 rounded-lg bg-amber-500/20 text-kh-gold text-[10px] font-black font-latin">
-                    مجدولة: {maintSched.startAt.replace('T', ' ')}{maintSched.endAt ? ` → ${maintSched.endAt.replace('T', ' ')}` : ''}
+                    مجدولة: {formatDateTime12h(maintSched.startAt)}{maintSched.endAt ? ` ← ${formatDateTime12h(maintSched.endAt)}` : ''}
                   </span>
                 )}
               </div>
@@ -703,14 +716,59 @@ export default function AdminUsersTab() {
                 </div>
               )}
               {atts.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="font-black text-slate-300">آخر المحاولات:</div>
-                  {atts.slice(0, 6).map((a) => (
-                    <div key={a.id} className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#14252c] flex justify-between">
-                      <span className="truncate">{a.examTitle}</span>
-                      <span className="font-latin text-kh-accent shrink-0">{a.pct}% ({a.correct}/{a.total})</span>
-                    </div>
-                  ))}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-black text-slate-300">سجل جميع محاولات الامتحانات ({atts.length}):</div>
+                    {isSuperAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!window.confirm(`حذف جميع محاولات امتحانات «${inspectUser.fullName}» (${atts.length} محاولة)؟`)) return;
+                          const delMap = Object.fromEntries(atts.map((x) => [x.id, Date.now()]));
+                          updateState((prev) => ({
+                            ...prev,
+                            deletedAttemptIds: { ...(prev.deletedAttemptIds || {}), ...delMap },
+                            attempts: (prev.attempts || []).filter((x) => x.userKey !== inspectUser.userKey)
+                          }), { immediate: true });
+                          showToast(`تم حذف ${atts.length} محاولة من سجل الطالب والترتيب ✓`, 'info');
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-[10px] font-black"
+                      >
+                        🗑️ حذف كل محاولاته ({atts.length})
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto custom-scroll">
+                    {atts.map((a) => (
+                      <div key={a.id} className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#14252c] flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate font-black">{a.examTitle}</div>
+                          <div className="text-[10px] text-slate-400">{a.mode === 'study' ? '📖 مذاكرة' : '⏱️ محاكاة'} • {formatArabicDate(a.createdAt)}</div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-latin text-kh-accent">{a.pct}% ({a.correct}/{a.total})</span>
+                          {isSuperAdmin && (
+                            <button
+                              type="button"
+                              title="حذف هذه المحاولة"
+                              onClick={() => {
+                                if (!window.confirm(`حذف محاولة «${a.examTitle}»؟`)) return;
+                                updateState((prev) => ({
+                                  ...prev,
+                                  deletedAttemptIds: { ...(prev.deletedAttemptIds || {}), [a.id]: Date.now() },
+                                  attempts: (prev.attempts || []).filter((x) => x.id !== a.id)
+                                }), { immediate: true });
+                                showToast('تم حذف المحاولة من سجل الطالب والترتيب ✓', 'info');
+                              }}
+                              className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

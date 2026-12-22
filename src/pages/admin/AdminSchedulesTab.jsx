@@ -18,6 +18,8 @@ export default function AdminSchedulesTab() {
   const [filterKind, setFilterKind] = useState('all'); // all | lecture | section
   const [filterSection, setFilterSection] = useState('all'); // all | 1-2 | 3-4 ...
   // V5.5.1 Quick Extra Lecture / Section Modal
+  const thisSat = getWeekStartSaturday();
+  const nextSat = getNextWeekStartSaturday();
   const [extraModalOpen, setExtraModalOpen] = useState(false);
   const [exKind, setExKind] = useState('lecture');
   const [exGroup, setExGroup] = useState('A');
@@ -31,8 +33,6 @@ export default function AdminSchedulesTab() {
   const [exDoc, setExDoc] = useState('');
   const [exNote, setExNote] = useState('موعد إضافي');
 
-  const thisSat = getWeekStartSaturday();
-  const nextSat = getNextWeekStartSaturday();
 
   // Official Exam Schedule Form (No Hall — uses Ibn Al-Haytham link)
   const [eType, setEType] = useState('quiz1');

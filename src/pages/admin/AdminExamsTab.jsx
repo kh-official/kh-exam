@@ -49,16 +49,18 @@ export default function AdminExamsTab() {
     showToast('🔒 تم إخفاء جميع شروحات وامتحانات الترم عن الطلاب (محفوظة بالكامل عندك في الإدارة) ✓', 'success');
   };
 
-  const canSubPublishExam = (ex) => isSuperAdmin || (Boolean(currentUser?.permissions?.publish_exams) && (ex.createdBy === currentUserKey || Boolean(ex.allowSubAdminPublish)));
+  const canSubPublishExam = (ex) => isSuperAdmin || Boolean(ex.allowSubAdminPublish) || (ex.createdBy === currentUserKey && Boolean(currentUser?.permissions?.publish_exams));
 
   const toggleSubAdminAllowExam = (ex) => {
     if (!isSuperAdmin) return;
     const nextAllow = !ex.allowSubAdminPublish;
+    const updatedEx = { ...ex, allowSubAdminPublish: nextAllow, updatedAt: new Date().toISOString() };
     updateState((prev) => ({
       ...prev,
-      exams: prev.exams.map((e) => (e.id === ex.id ? { ...e, allowSubAdminPublish: nextAllow, updatedAt: new Date().toISOString() } : e))
+      exams: prev.exams.map((e) => (e.id === ex.id ? updatedEx : e))
     }), { immediate: true });
-    showToast(nextAllow ? 'تم السماح للأدمن الفرعي بنشر/إخفاء هذا الامتحان 🔓' : 'تم قفل النشر على الإدارة الرئيسية (KH) فقط 🔒', 'info');
+    broadcastLiveSignal('content_crud', { action: 'upsert_exam', item: updatedEx });
+    showToast(nextAllow ? 'تم السماح للأدمن الفرعي بنشر/إخفاء هذا الامتحان لحظياً 🔓' : 'تم قفل النشر على الإدارة الرئيسية (KH) فقط 🔒', 'info');
   };
 
   const togglePublish = (ex) => {
@@ -72,6 +74,7 @@ export default function AdminExamsTab() {
       notifications: nextPub ? prev.notifications : (prev.notifications || []).filter((n) => n.examId !== ex.id)
     }), { immediate: true });
     broadcastLiveSignal('content_vis', { kind: 'exam', id: ex.id, published: nextPub });
+    if (!nextPub) broadcastLiveSignal('state_rev', { rev: Date.now() });
     if (nextPub) {
       const subName = state.subjects.find((s) => s.id === ex.subjectId)?.name || '';
       addNotification({ title: `📝 امتحان جديد — ${subName}`, message: `تم نشر «${ex.title}» — اضغط للبدء الآن!`, examId: ex.id });

@@ -695,7 +695,8 @@ function mergeStateBeforeCloudPush(remoteData, localPayload) {
   });
 
   // 3. Union-merge attempts, questionReports, and per-user maps (progress, mistakes, bookmarks, daily checks)
-  const mergedAttempts = unionById(remoteData.attempts, localPayload.attempts, false);
+  const deletedAttemptIds = mergeDeletedTombstones(localPayload.deletedAttemptIds, remoteData.deletedAttemptIds);
+  const mergedAttempts = unionById(remoteData.attempts, localPayload.attempts, false).filter((a) => a && !deletedAttemptIds[a.id]);
   const deletedReportIds = mergeDeletedTombstones(localPayload.deletedReportIds, remoteData.deletedReportIds);
   const mergedReports = unionById(remoteData.questionReports, localPayload.questionReports, isAdminActor).filter((r) => r && !deletedReportIds[r.id]);
   const mergedLessonProgress = { ...(remoteData.lessonProgress || {}) };
@@ -762,6 +763,7 @@ function mergeStateBeforeCloudPush(remoteData, localPayload) {
       deletedExamIds,
       deletedDmThreadIds,
       deletedReportIds,
+      deletedAttemptIds,
       attempts: mergedAttempts,
       questionReports: mergedReports,
       lessonProgress: mergedLessonProgress,
@@ -779,6 +781,7 @@ function mergeStateBeforeCloudPush(remoteData, localPayload) {
       deletedExamIds,
       deletedDmThreadIds,
       deletedReportIds,
+      deletedAttemptIds,
       attempts: mergedAttempts,
       questionReports: mergedReports,
       lessonProgress: mergedLessonProgress,

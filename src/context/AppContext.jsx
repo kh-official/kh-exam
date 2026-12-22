@@ -653,16 +653,34 @@ export function AppProvider({ children }) {
     setReturnTarget(null);
   }, []);
 
-  const addNotification = useCallback(({ title, message, examId = '', lessonId = '', targetUserKey = '' }) => {
-    const notif = { id: uid('notif'), title, message, examId, lessonId, targetUserKey, createdAt: new Date().toISOString() };
+  const addNotification = useCallback(({ title, message, examId = '', lessonId = '', targetUserKey = '', actionType = '', allowDuringMaintenance = false }) => {
+    const mSched = state.config?.maintenanceSchedule;
+    const nowMs = Date.now();
+    const sMs = mSched?.startAt ? new Date(mSched.startAt).getTime() : NaN;
+    const eMs = mSched?.endAt ? new Date(mSched.endAt).getTime() : NaN;
+    const maintOnNow = Boolean(state.config?.maintenanceMode) || (Number.isFinite(sMs) && nowMs >= sMs && (!Number.isFinite(eMs) || nowMs < eMs));
+    const isBlockedBroadcast = maintOnNow && !targetUserKey && !allowDuringMaintenance;
+    const notif = { id: uid('notif'), title, message, examId, lessonId, targetUserKey, actionType, createdAt: new Date().toISOString() };
     updateState((prev) => ({
       ...prev,
       notifications: [notif, ...(prev.notifications || [])].slice(0, 50)
     }), { immediate: true });
-    broadcastLiveSignal('notif', notif);
-    pushNotificationToSupabase(notif);
-    triggerClosedAppWebPush({ title: notif.title, body: notif.message, targetUserKey: notif.targetUserKey || '', excludeUserKey: loadSessionUserKey() || '' });
-  }, [updateState]);
+    if (!isBlockedBroadcast) {
+      broadcastLiveSignal('notif', notif);
+      pushNotificationToSupabase(notif);
+      triggerClosedAppWebPush({ title: notif.title, body: notif.message, targetUserKey: notif.targetUserKey || '', excludeUserKey: loadSessionUserKey() || '' });
+    } else {
+      // During Maintenance Mode, send Web Push ONLY to exempt users & admins (never bother blocked students!)
+      const exemptKeys = new Set(state.config?.maintenanceExemptUsers || []);
+      Object.values(state.users || {}).forEach((u) => {
+        if (!u?.userKey) return;
+        const allowed = u.role === 'super_admin' || (u.role === 'sub_admin' && !state.config?.maintenanceLockSubAdmins) || exemptKeys.has(u.userKey);
+        if (allowed && u.userKey !== loadSessionUserKey()) {
+          triggerClosedAppWebPush({ title: notif.title, body: notif.message, targetUserKey: u.userKey, excludeUserKey: loadSessionUserKey() || '' });
+        }
+      });
+    }
+  }, [updateState, state.config, state.users]);
 
   const updateLinkedNotification = useCallback((refId, patch = {}) => {
     if (!refId) return;

@@ -179,16 +179,19 @@ export default function AdminLessonsTab() {
     resetForm();
   };
 
-  const canSubPublishLesson = (l) => isSuperAdmin || (Boolean(currentUser?.permissions?.publish_exams) && (l.createdBy === currentUserKey || Boolean(l.allowSubAdminPublish)));
+  const canSubPublishLesson = (l) => isSuperAdmin || Boolean(l.allowSubAdminPublish) || (l.createdBy === currentUserKey && Boolean(currentUser?.permissions?.publish_exams));
 
   const toggleSubAdminAllowLesson = (l) => {
     if (!isSuperAdmin) return;
     const nextAllow = !l.allowSubAdminPublish;
+    const updatedLes = { ...l, allowSubAdminPublish: nextAllow, updatedAt: new Date().toISOString() };
     updateState((prev) => ({
       ...prev,
-      lessons: prev.lessons.map((x) => (x.id === l.id ? { ...x, allowSubAdminPublish: nextAllow, updatedAt: new Date().toISOString() } : x))
+      lessons: prev.lessons.map((x) => (x.id === l.id ? updatedLes : x))
     }), { immediate: true });
-    showToast(nextAllow ? 'تم السماح للأدمن الفرعي بنشر/إخفاء هذا الشرح 🔓' : 'تم قفل النشر على الإدارة الرئيسية (KH) فقط 🔒', 'info');
+    if ((updatedLes.pdfUrl || '').length < 150000) broadcastLiveSignal('content_crud', { action: 'upsert_lesson', item: updatedLes });
+    else broadcastLiveSignal('state_rev', { rev: Date.now() });
+    showToast(nextAllow ? 'تم السماح للأدمن الفرعي بنشر/إخفاء هذا الشرح لحظياً 🔓' : 'تم قفل النشر على الإدارة الرئيسية (KH) فقط 🔒', 'info');
   };
 
   const togglePublish = (l) => {
@@ -202,6 +205,7 @@ export default function AdminLessonsTab() {
       notifications: nextPub ? prev.notifications : (prev.notifications || []).filter((n) => n.lessonId !== l.id)
     }), { immediate: true });
     broadcastLiveSignal('content_vis', { kind: 'lesson', id: l.id, published: nextPub });
+    if (!nextPub) broadcastLiveSignal('state_rev', { rev: Date.now() });
     if (nextPub) {
       const sName = state.subjects.find((s) => s.id === l.subjectId)?.name || '';
       addNotification({ title: `📚 شرح جديد — ${sName}`, message: `تم نشر شرح «${l.title}» — اضغط للقراءة الآن!`, lessonId: l.id });
