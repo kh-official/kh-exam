@@ -166,27 +166,48 @@ export default function AdminLessonsTab() {
         id: uid('les'), termId: activeTerm.id, subjectId: fSub, chapterId: fChap,
         title: fTitle.trim(), pdfUrl: fPdfUrl.trim(), contentText: fText.trim(),
         linkedExamIds: fLinkedIds, requireGate: fRequireGate && fLinkedIds.length > 0,
-        published: fPublished, createdBy: currentUserKey || 'kh', createdByName: currentUser?.fullName || 'الإدارة الرئيسية KH', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+        published: isSuperAdmin ? fPublished : false, createdBy: currentUserKey || 'kh', createdByName: currentUser?.fullName || 'الإدارة الرئيسية KH', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
       };
       updateState((prev) => ({ ...prev, lessons: [newLes, ...(prev.lessons || [])] }), { immediate: true });
       if ((newLes.pdfUrl || '').length < 150000) broadcastLiveSignal('content_crud', { action: 'upsert_lesson', item: newLes });
-      if (fPublished) {
+      if (newLes.published) {
         const sName = state.subjects.find((s) => s.id === fSub)?.name || '';
         addNotification({ title: `📚 شرح جديد — ${sName}`, message: `تم نشر شرح «${newLes.title}» — اضغط للقراءة الآن!`, lessonId: newLes.id });
       }
-      showToast(fPublished ? 'تمت إضافة الشرح وإرسال إشعار للطلاب ✓' : 'تم حفظ الشرح كمسودة ✓', 'success');
+      showToast(newLes.published ? 'تمت إضافة الشرح وإرسال إشعار للطلاب ✓' : 'تم حفظ الشرح كمسودة مخفية ✓', 'success');
     }
     resetForm();
   };
 
+  const canSubPublishLesson = (l) => isSuperAdmin || (Boolean(currentUser?.permissions?.publish_exams) && (l.createdBy === currentUserKey || Boolean(l.allowSubAdminPublish)));
+
+  const toggleSubAdminAllowLesson = (l) => {
+    if (!isSuperAdmin) return;
+    const nextAllow = !l.allowSubAdminPublish;
+    updateState((prev) => ({
+      ...prev,
+      lessons: prev.lessons.map((x) => (x.id === l.id ? { ...x, allowSubAdminPublish: nextAllow, updatedAt: new Date().toISOString() } : x))
+    }), { immediate: true });
+    showToast(nextAllow ? 'تم السماح للأدمن الفرعي بنشر/إخفاء هذا الشرح 🔓' : 'تم قفل النشر على الإدارة الرئيسية (KH) فقط 🔒', 'info');
+  };
+
   const togglePublish = (l) => {
+    if (!canSubPublishLesson(l)) {
+      return showToast('🔒 هذا الشرح خاص بالإدارة الرئيسية — غير مسموح لك بنشره أو إخفائه', 'warning');
+    }
     const nextPub = !l.published;
-    updateState((prev) => ({ ...prev, lessons: prev.lessons.map((x) => (x.id === l.id ? { ...x, published: nextPub, updatedAt: new Date().toISOString() } : x)) }), { immediate: true });
+    updateState((prev) => ({
+      ...prev,
+      lessons: prev.lessons.map((x) => (x.id === l.id ? { ...x, published: nextPub, updatedAt: new Date().toISOString() } : x)),
+      notifications: nextPub ? prev.notifications : (prev.notifications || []).filter((n) => n.lessonId !== l.id)
+    }), { immediate: true });
     broadcastLiveSignal('content_vis', { kind: 'lesson', id: l.id, published: nextPub });
     if (nextPub) {
       const sName = state.subjects.find((s) => s.id === l.subjectId)?.name || '';
       addNotification({ title: `📚 شرح جديد — ${sName}`, message: `تم نشر شرح «${l.title}» — اضغط للقراءة الآن!`, lessonId: l.id });
       showToast('تم إظهار الشرح وإرسال إشعار للطلاب ✓', 'success');
+    } else {
+      showToast('تم إخفاء الشرح وإزالة إشعاره عن الطلاب 🔒', 'info');
     }
   };
 
@@ -256,10 +277,16 @@ export default function AdminLessonsTab() {
             <input type="checkbox" checked={fRequireGate} onChange={(e) => setFRequireGate(e.target.checked)} />
             <span>🔐 بوابة دراسة إلزامية (Study Gate): لا يُفتح الامتحان المرتبط إلا بعد إتمام الطالب قراءة هذا الشرح</span>
           </label>
-          <label className="flex items-center gap-2 text-xs font-extrabold cursor-pointer">
-            <input type="checkbox" checked={fPublished} onChange={(e) => setFPublished(e.target.checked)} />
-            <span>نشر للطلاب فوراً + إرسال إشعار تلقائي</span>
-          </label>
+          {isSuperAdmin ? (
+            <label className="flex items-center gap-2 text-xs font-extrabold cursor-pointer">
+              <input type="checkbox" checked={fPublished} onChange={(e) => setFPublished(e.target.checked)} />
+              <span>نشر للطلاب فوراً + إرسال إشعار تلقائي</span>
+            </label>
+          ) : (
+            <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] font-black text-kh-gold">
+              🔒 يتم حفظ الشرح كمسودة مخفية أولاً — يمكنك نشره من قائمة الشروحات إذا كانت صلاحية النشر مفعّلة لك
+            </div>
+          )}
           <button type="submit" className="px-5 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">{editingId ? 'حفظ التعديلات ✓' : 'حفظ الشرح ✓'}</button>
         </form>
       )}
@@ -297,12 +324,24 @@ export default function AdminLessonsTab() {
                 <div key={l.id} className="glass-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="font-black text-sm">{l.title}</div>
-                    <div className="text-[11px] font-bold text-slate-400">{l.published ? '👁️ ظاهر للطلاب' : '🔒 مخفي'} • 👤 المالك: {l.createdByName || 'الإدارة الرئيسية KH'} • مرتبط بـ {(l.linkedExamIds || []).length} امتحانات {l.requireGate ? '• 🔐 بوابة إلزامية' : ''}</div>
+                    <div className="text-[11px] font-bold text-slate-400 flex flex-wrap items-center gap-1.5">
+                      <span>{l.published ? '👁️ ظاهر للطلاب' : '🔒 مخفي'} • 👤 المالك: {l.createdByName || 'الإدارة الرئيسية KH'} • مرتبط بـ {(l.linkedExamIds || []).length} امتحانات {l.requireGate ? '• 🔐 بوابة إلزامية' : ''}</span>
+                      {!isSuperAdmin && l.createdBy !== currentUserKey && (
+                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${l.allowSubAdminPublish ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'}`}>
+                          {l.allowSubAdminPublish ? '🟢 مسموح لك بالنشر/الإخفاء' : '🔒 محتوى الإدارة — غير مسموح لك بالنشر'}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button type="button" onClick={() => openLesson(l.id, 'lessons')} className="px-3 py-1.5 rounded-xl bg-sky-500/15 text-sky-300 text-xs font-black inline-flex items-center gap-1"><Eye className="w-3.5 h-3.5" /><span>معاينة</span></button>
                     {(isSuperAdmin || l.createdBy === currentUserKey) && <button type="button" onClick={() => openEditLesson(l)} className="px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black inline-flex items-center gap-1"><Pencil className="w-3.5 h-3.5" /><span>تعديل</span></button>}
-                    <button type="button" onClick={() => togglePublish(l)} className={`px-3 py-1.5 rounded-xl text-xs font-black ${l.published ? 'bg-amber-500/15 text-kh-gold' : 'bg-emerald-500/15 text-emerald-400'}`}>{l.published ? 'إخفاء 🔒' : 'إظهار + إشعار 👁️'}</button>
+                    {canSubPublishLesson(l) && <button type="button" onClick={() => togglePublish(l)} className={`px-3 py-1.5 rounded-xl text-xs font-black ${l.published ? 'bg-amber-500/15 text-kh-gold' : 'bg-emerald-500/15 text-emerald-400'}`}>{l.published ? 'إخفاء 🔒' : 'إظهار + إشعار 👁️'}</button>}
+                    {isSuperAdmin && (
+                      <button type="button" onClick={() => toggleSubAdminAllowLesson(l)} className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black border ${l.allowSubAdminPublish ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35' : 'bg-slate-200/70 dark:bg-[#192d35] text-slate-400 border-slate-300 dark:border-[#243d46]'}`} title="التحكم في صلاحية نشر الأدمن الفرعي لهذا الشرح">
+                        {l.allowSubAdminPublish ? '🔓 نشر الفرعي: مسموح' : '🔒 نشر الفرعي: مقفول'}
+                      </button>
+                    )}
                     {(isSuperAdmin || l.createdBy === currentUserKey) && <button type="button" onClick={async () => { broadcastLiveSignal('content_crud', { action: 'del_lesson', id: l.id }); const ok = await updateState((p) => ({ ...p, lessons: p.lessons.filter((x) => x.id !== l.id), deletedLessonIds: { ...(p.deletedLessonIds || {}), [l.id]: Date.now() } }), { immediate: true }); showToast(ok ? 'تم حذف الشرح نهائياً وتأكيد المسح من السيرفر ✓' : 'تم الحذف محلياً — تأكد من الإنترنت', ok ? 'info' : 'warning'); }} className="p-2 rounded-xl bg-rose-500/15 text-rose-400"><Trash2 className="w-4 h-4" /></button>}
                   </div>
                 </div>
@@ -312,16 +351,74 @@ export default function AdminLessonsTab() {
         );
       })()}
 
-      <Modal open={ghOpen} onClose={() => setGhOpen(false)} title={`📂 استعراض ملفات PDF — ${ghPath}`}>
-        <div className="space-y-2">
-          {ghPath !== 'public/pdfs' && ghPath !== 'pdfs' && <button type="button" onClick={() => browseGithubPdfs(ghPath.split('/').slice(0, -1).join('/') || 'pdfs')} className="px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black">↩ رجوع للمجلد الأعلى</button>}
-          {ghLoading ? <div className="text-center py-6 text-xs font-bold text-slate-400">جاري تحميل المجلد من GitHub...</div> : ghItems.map((item) => (
-            <button key={item.path} type="button" onClick={() => { if (item.type === 'dir') browseGithubPdfs(item.path); else { setFPdfUrl(item.path.replace(/^public\//, '')); setFPdfLabel(`✅ تم اختيار من GitHub: ${item.name}`); setGhOpen(false); } }} className="w-full text-right p-3 rounded-xl bg-slate-50 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] hover:border-kh-accent text-xs font-bold flex items-center justify-between">
-              <span>{item.type === 'dir' ? `📁 ${item.name}` : `📄 ${item.name}`}</span>
-              <span className="text-[10px] text-kh-accent font-black">{item.type === 'dir' ? 'فتح' : 'اختيار'}</span>
-            </button>
-          ))}
-        </div>
+      <Modal open={ghOpen} onClose={() => setGhOpen(false)} title="📂 استعراض ملفات PDF من GitHub">
+        {(() => {
+          const FRIENDLY_DIRS = {
+            year1_term1: '🎓 الفرقة الأولى — ترم 1',
+            year1_term2: '🎓 الفرقة الأولى — ترم 2',
+            year2_term1: '🎓 الفرقة الثانية — ترم 1',
+            year2_term2: '🎓 الفرقة الثانية — ترم 2',
+            year3_term1: '🎓 الفرقة الثالثة — ترم 1',
+            year3_term2: '🎓 الفرقة الثالثة — ترم 2',
+            year4_term1: '🎓 الفرقة الرابعة — ترم 1',
+            year4_term2: '🎓 الفرقة الرابعة — ترم 2',
+            accounting: '📊 شعبة المحاسبة',
+            business: '💼 شعبة إدارة الأعمال',
+            commercial_law: '⚖️ القانون التجاري',
+            cost_accounting: '🧮 محاسبة التكاليف',
+            marketing: '📢 مبادئ التسويق',
+            microeconomics: '📈 الاقتصاد الجزئي',
+            logistics_supply_chain: '🚚 اللوجستيات وسلاسل الإمداد'
+          };
+          return (
+            <div className="space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46]">
+                <span className="font-mono text-[11px] font-bold text-slate-400 truncate" dir="ltr">{ghPath}</span>
+                {ghPath !== 'public/pdfs' && ghPath !== 'pdfs' && (
+                  <button type="button" onClick={() => browseGithubPdfs(ghPath.split('/').slice(0, -1).join('/') || 'public/pdfs')} className="px-3 py-1 rounded-lg bg-kh-accent/15 text-kh-accent font-black shrink-0">
+                    ↩ رجوع
+                  </button>
+                )}
+              </div>
+              {ghLoading ? (
+                <div className="text-center py-8 font-bold text-slate-400">⏳ جاري تحميل المجلد من GitHub...</div>
+              ) : (
+                <div className="space-y-1.5 max-h-[60vh] overflow-y-auto custom-scroll">
+                  {ghItems.map((item) => {
+                    const isDir = item.type === 'dir';
+                    const friendly = isDir ? FRIENDLY_DIRS[item.name] : null;
+                    return (
+                      <button
+                        key={item.path}
+                        type="button"
+                        onClick={() => {
+                          if (isDir) browseGithubPdfs(item.path);
+                          else {
+                            setFPdfUrl(item.path.replace(/^public\//, ''));
+                            setFPdfLabel(`✅ تم اختيار من GitHub: ${item.name}`);
+                            setGhOpen(false);
+                          }
+                        }}
+                        className="w-full text-right px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] hover:border-kh-accent transition flex items-center justify-between gap-2.5"
+                      >
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <span className="text-base shrink-0">{isDir ? '📁' : '📄'}</span>
+                          <div className="min-w-0 flex-1">
+                            <div className="font-black text-xs truncate">{friendly || item.name}</div>
+                            {friendly && <div className="text-[10px] font-mono text-slate-400 truncate" dir="ltr">{item.name}</div>}
+                          </div>
+                        </div>
+                        <span className={`px-2.5 py-1 rounded-lg text-[10px] font-black shrink-0 ${isDir ? 'bg-kh-accent/15 text-kh-accent' : 'bg-emerald-500/20 text-emerald-400'}`}>
+                          {isDir ? 'فتح ←' : 'اختيار ✓'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </Modal>
     </div>
   );

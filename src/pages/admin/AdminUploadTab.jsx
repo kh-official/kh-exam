@@ -113,8 +113,8 @@ export default function AdminUploadTab() {
         chapters: category === 'exam' ? (subObj?.chapters || []).map((c) => c.id) : [chapId],
         durationMin: computedDuration,
         maxAttempts: Number(maxAttempts) || 0,
-        published: publishNow,
-        publishAt: buildPublishAt(),
+        published: isSuperAdmin ? publishNow : false,
+        publishAt: isSuperAdmin ? buildPublishAt() : '',
         scheduledNotifSent: false,
         pendingApproval: false,
         createdBy: currentUserKey || 'kh',
@@ -124,7 +124,7 @@ export default function AdminUploadTab() {
       };
       updateState((prev) => ({ ...prev, exams: [newEx, ...(prev.exams || [])] }), { immediate: true });
       broadcastLiveSignal('content_crud', { action: 'upsert_exam', item: newEx });
-      if (publishNow) {
+      if (isSuperAdmin && publishNow) {
         addNotification({ title: `📝 امتحان جديد — ${subObj?.name || ''}`, message: `تم نشر «${newEx.title}» (${normQs.length} سؤال) — اضغط للبدء!`, examId: newEx.id });
       }
       setTitle(''); setJsonText(''); setFileName(''); setPubDate(''); setDurationMin('');
@@ -241,13 +241,19 @@ export default function AdminUploadTab() {
           <input type="number" min="0" value={maxAttempts} onChange={(e) => setMaxAttempts(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#132329] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
         </div>
         <div className="flex items-end">
-          <label className="w-full flex items-center gap-2 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs font-extrabold cursor-pointer">
-            <input type="checkbox" checked={publishNow} onChange={(e) => setPublishNow(e.target.checked)} />
-            <span>نشر فوري + إشعار</span>
-          </label>
+          {isSuperAdmin ? (
+            <label className="w-full flex items-center gap-2 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs font-extrabold cursor-pointer">
+              <input type="checkbox" checked={publishNow} onChange={(e) => setPublishNow(e.target.checked)} />
+              <span>نشر فوري + إشعار</span>
+            </label>
+          ) : (
+            <div className="w-full p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] font-black text-kh-gold text-center">
+              🔒 يُرفع كمسودة مخفية أولاً
+            </div>
+          )}
         </div>
 
-        {!publishNow && (
+        {isSuperAdmin && !publishNow && (
           <div className="sm:col-span-3 flex flex-wrap items-center gap-2 pt-1">
             <span className="text-[11px] font-black text-kh-gold">⏰ أو جدولة النشر التلقائي (يرسل إشعار تلقائي في الموعد):</span>
             <input type="date" value={pubDate} onChange={(e) => setPubDate(e.target.value)} className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#132329] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />

@@ -125,12 +125,13 @@ export default function HomePage() {
             <div className="space-y-2">
               {todayLectures.map((lec) => {
                 const sub = state.subjects.find((s) => s.id === lec.subjectId);
+                const isSec = lec.sessionKind === 'section';
                 return (
-                  <div key={lec.id} className={`p-3 rounded-2xl border flex flex-wrap items-center justify-between gap-2 ${lec.status === 'canceled' ? 'bg-rose-500/10 border-rose-500/35' : 'bg-slate-50 dark:bg-[#0d181c] border-slate-200 dark:border-[#213840]'}`}>
+                  <div key={lec.id} className={`p-3 rounded-2xl border flex flex-wrap items-center justify-between gap-2 ${lec.status === 'canceled' ? 'bg-rose-500/10 border-rose-500/40' : isSec ? 'bg-purple-500/[0.06] border-purple-500/35' : 'bg-sky-500/[0.06] border-sky-500/35'}`}>
                     <div>
                       <div className="font-black text-xs sm:text-sm flex items-center gap-2">
                         <span className={lec.status === 'canceled' ? 'line-through text-rose-300' : ''}>{sub?.name || 'محاضرة'}</span>
-                        <span className="px-2 py-0.5 rounded-md bg-slate-200 dark:bg-[#192d35] text-[10px]">{lec.sessionKind === 'section' ? 'سكشن' : 'محاضرة'}</span>
+                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${isSec ? 'bg-purple-500/20 text-purple-300 border border-purple-500/35' : 'bg-sky-500/20 text-sky-300 border border-sky-500/35'}`}>{isSec ? '🧪 سكشن' : '🎓 محاضرة'}</span>
                         {lec.entryType === 'makeup' && <span className="px-2 py-0.5 rounded-md bg-orange-500/20 text-orange-400 text-[10px]">🟠 تعويضية</span>}
                         {lec.entryType === 'extra' && <span className="px-2 py-0.5 rounded-md bg-purple-500/20 text-purple-300 text-[10px]">🟣 إضافية</span>}
                         {lec.status === 'canceled' && <span className="px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-400 text-[10px]">⛔ ملغية</span>}

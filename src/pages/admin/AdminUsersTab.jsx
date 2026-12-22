@@ -9,13 +9,13 @@ import { STUDENT_GROUP_OPTIONS, SECTION_NUMBERS } from '../../utils/scheduleHelp
 
 const PERM_LABELS = [
   { key: 'manage_exams', label: 'إدارة وإنشاء الامتحانات والشروحات' },
-  { key: 'publish_exams', label: 'نشر وإخفاء الامتحانات والشروحات مباشرة' },
+  { key: 'publish_exams', label: 'السماح بنشر/إخفاء الشروحات والامتحانات بعد الرفع' },
   { key: 'manage_schedules', label: 'إدارة الجداول الجامعية وخطة اليوم' },
   { key: 'manage_academic', label: 'إدارة فصول المواد المسموح بها فقط' },
 ];
 
 export default function AdminUsersTab() {
-  const { state, updateState, isSuperAdmin, activeTerm, activeTermSubjects, showToast } = useApp();
+  const { state, updateState, isSuperAdmin, activeTerm, activeTermSubjects, addNotification, showToast } = useApp();
   const [filter, setFilter] = useState('student');
   const [searchQ, setSearchQ] = useState('');
   const [groupFilter, setGroupFilter] = useState('all');
@@ -45,6 +45,83 @@ export default function AdminUsersTab() {
 
   const regOpen = state.config?.registrationOpen !== false;
   const maintenanceMode = Boolean(state.config?.maintenanceMode);
+  const maintenanceLockSubAdmins = Boolean(state.config?.maintenanceLockSubAdmins);
+  const maintSched = state.config?.maintenanceSchedule || null;
+  const [mSchedStart, setMSchedStart] = useState(maintSched?.startAt || '');
+  const [mSchedEnd, setMSchedEnd] = useState(maintSched?.endAt || '');
+  const [mSchedLockSub, setMSchedLockSub] = useState(Boolean(maintSched?.lockSubAdmins));
+  const [mSchedNotify, setMSchedNotify] = useState(true);
+  // V5.6 Maintenance Reason + Multi-Select Exempt Students Whitelist
+  const MAINT_REASONS = [
+    'تحديث جديد للمنصة وإضافة ميزات',
+    'إضافة شروحات وامتحانات جديدة',
+    'صيانة تقنية سريعة وتحسين الأداء',
+    'مراجعة وتنظيم الجداول والبيانات'
+  ];
+  const [mReason, setMReason] = useState(state.config?.maintenanceReason || MAINT_REASONS[0]);
+  const [exemptQuery, setExemptQuery] = useState('');
+  const exemptUsers = Array.isArray(state.config?.maintenanceExemptUsers) ? state.config.maintenanceExemptUsers : [];
+
+  const saveMaintReason = (nextReason) => {
+    setMReason(nextReason);
+    updateState((prev) => ({
+      ...prev,
+      config: { ...prev.config, maintenanceReason: nextReason }
+    }), { immediate: true });
+    broadcastLiveSignal('config_patch', { maintenanceReason: nextReason });
+  };
+
+  const updateExemptUsers = (nextList, toastMsg = '') => {
+    const clean = Array.from(new Set(nextList));
+    updateState((prev) => ({
+      ...prev,
+      config: { ...prev.config, maintenanceExemptUsers: clean }
+    }), { immediate: true });
+    broadcastLiveSignal('config_patch', { maintenanceExemptUsers: clean });
+    if (toastMsg) showToast(toastMsg, 'success');
+  };
+
+  const saveMaintenanceSchedule = (e) => {
+    e.preventDefault();
+    if (!mSchedStart) return showToast('اختر تاريخ ووقت بداية الصيانة أولاً', 'warning');
+    if (mSchedEnd && mSchedEnd <= mSchedStart) return showToast('وقت الانتهاء يجب أن يكون بعد وقت البداية', 'warning');
+    const sched = { startAt: mSchedStart, endAt: mSchedEnd || '', lockSubAdmins: mSchedLockSub };
+    updateState((prev) => ({
+      ...prev,
+      config: { ...prev.config, maintenanceSchedule: sched },
+      auditLogs: [{ id: Date.now(), actor: 'KH', action: `جدولة وضع الصيانة (${mSchedStart.replace('T', ' ')})`, createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
+    }), { immediate: true });
+    broadcastLiveSignal('config_patch', { maintenanceSchedule: sched });
+    if (mSchedNotify) {
+      addNotification({
+        title: '⏰ تنبيه: صيانة مجدولة للمنصة',
+        message: `ستدخل منصة KH EXAM وضع الصيانة والتحديث يوم ${mSchedStart.replace('T', ' الساعة ')}${mSchedEnd ? ` حتى ${mSchedEnd.replace('T', ' الساعة ')}` : ''}. يرجى إنهاء امتحاناتكم قبل هذا الموعد.`
+      });
+    }
+    showToast('تمت جدولة وضع الصيانة بنجاح ⏰✓', 'success');
+  };
+
+  const clearMaintenanceSchedule = () => {
+    updateState((prev) => ({
+      ...prev,
+      config: { ...prev.config, maintenanceSchedule: null },
+      auditLogs: [{ id: Date.now(), actor: 'KH', action: 'إلغاء جدولة وضع الصيانة', createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
+    }), { immediate: true });
+    broadcastLiveSignal('config_patch', { maintenanceSchedule: null });
+    setMSchedStart(''); setMSchedEnd('');
+    showToast('تم إلغاء جدولة وضع الصيانة ✓', 'info');
+  };
+
+  const toggleMaintenanceLockSubAdmins = () => {
+    const nextVal = !maintenanceLockSubAdmins;
+    updateState((prev) => ({
+      ...prev,
+      config: { ...prev.config, maintenanceLockSubAdmins: nextVal },
+      auditLogs: [{ id: Date.now(), actor: 'KH', action: nextVal ? 'قفل المنصة على الأدمن الفرعيين أثناء الصيانة' : 'السماح للأدمن الفرعيين بالدخول أثناء الصيانة', createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
+    }), { immediate: true });
+    broadcastLiveSignal('config_patch', { maintenanceLockSubAdmins: nextVal });
+    showToast(nextVal ? '🔒 تم قفل المنصة على الأدمن الفرعيين أيضاً أثناء الصيانة (مفتوحة لـ KH فقط)' : '🔓 تم السماح للأدمن الفرعيين بالدخول أثناء الصيانة', 'info');
+  };
 
   const toggleRegistration = () => {
     const nextVal = !regOpen;
@@ -255,22 +332,165 @@ export default function AdminUsersTab() {
             </button>
           </div>
 
-          <div className="glass-card rounded-3xl p-5 flex items-center justify-between gap-3 border border-amber-500/35">
-            <div>
-              <div className="font-black text-sm flex items-center gap-1.5">
-                <Construction className="w-4 h-4 text-kh-gold" /><span>وضع صيانة الموقع (حصري لـ KH)</span>
+          <div className="glass-card rounded-3xl p-5 space-y-3 border border-amber-500/35">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="font-black text-sm flex items-center gap-1.5">
+                  <Construction className="w-4 h-4 text-kh-gold" /><span>وضع صيانة الموقع (حصري لـ KH)</span>
+                </div>
+                <div className="text-[11px] font-bold text-slate-400 mt-0.5">يقفل المنصة مؤقتاً عن الطلاب أثناء التحديثات</div>
               </div>
-              <div className="text-[11px] font-bold text-slate-400 mt-0.5">يقفل المنصة مؤقتاً عن الطلاب أثناء التحديثات</div>
+              <button
+                type="button"
+                onClick={toggleMaintenance}
+                className={`px-4 py-2.5 rounded-2xl text-xs font-black shrink-0 transition ${
+                  maintenanceMode ? 'bg-amber-500 text-[#0c171b]' : 'bg-slate-200 dark:bg-[#192d35] text-slate-200'
+                }`}
+              >
+                {maintenanceMode ? '🚧 الصيانة مفعّلة (إيقاف)' : 'تشغيل وضع الصيانة'}
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={toggleMaintenance}
-              className={`px-4 py-2.5 rounded-2xl text-xs font-black shrink-0 transition ${
-                maintenanceMode ? 'bg-amber-500 text-[#0c171b]' : 'bg-slate-200 dark:bg-[#192d35] text-slate-200'
-              }`}
-            >
-              {maintenanceMode ? '🚧 الصيانة مفعّلة (إيقاف)' : 'تشغيل وضع الصيانة'}
-            </button>
+            <div className="pt-2.5 border-t border-slate-200 dark:border-[#213840] flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-slate-300">
+                {maintenanceLockSubAdmins ? '🔒 أثناء الصيانة: مقفولة على الطلاب والأدمن الفرعيين معاً (مفتوحة لـ KH فقط)' : '🔓 أثناء الصيانة: مقفولة على الطلاب فقط (الأدمن الفرعيون يدخلون عادي)'}
+              </span>
+              <button
+                type="button"
+                onClick={toggleMaintenanceLockSubAdmins}
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-black transition border ${
+                  maintenanceLockSubAdmins
+                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                    : 'bg-slate-200/70 dark:bg-[#192d35] text-slate-300 border-slate-300 dark:border-[#243d46]'
+                }`}
+              >
+                {maintenanceLockSubAdmins ? '🔒 قفل على الفرعيين: مفعّل' : '🔓 السماح للفرعيين: مفعّل'}
+              </button>
+            </div>
+
+            {/* V5.5.3 Scheduled Maintenance Mode */}
+            <form onSubmit={saveMaintenanceSchedule} className="pt-2.5 border-t border-slate-200 dark:border-[#213840] space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-black text-kh-gold">⏰ جدولة وضع الصيانة تلقائياً</span>
+                {maintSched?.startAt && (
+                  <span className="px-2.5 py-0.5 rounded-lg bg-amber-500/20 text-kh-gold text-[10px] font-black font-latin">
+                    مجدولة: {maintSched.startAt.replace('T', ' ')}{maintSched.endAt ? ` → ${maintSched.endAt.replace('T', ' ')}` : ''}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-black text-slate-400 mb-0.5">بداية الصيانة (تاريخ ووقت)</label>
+                  <input type="datetime-local" value={mSchedStart} onChange={(e) => setMSchedStart(e.target.value)} required className="w-full px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/35 font-bold text-[11px]" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-black text-slate-400 mb-0.5">نهاية الصيانة تلقائياً (اختياري)</label>
+                  <input type="datetime-local" value={mSchedEnd} min={mSchedStart || undefined} onChange={(e) => setMSchedEnd(e.target.value)} className="w-full px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold text-[11px]" />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-[11px] font-bold">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={mSchedLockSub} onChange={(e) => setMSchedLockSub(e.target.checked)} className="accent-rose-500" />
+                  <span>🔒 قفل المنصة على الأدمن الفرعيين أيضاً وقت الجدولة</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={mSchedNotify} onChange={(e) => setMSchedNotify(e.target.checked)} className="accent-kh-accent" />
+                  <span>🔔 إرسال إشعار تنبيهي للطلاب</span>
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="submit" className="px-3.5 py-1.5 rounded-xl bg-amber-500 text-[#0c171b] text-[11px] font-black">⏰ حفظ الجدولة</button>
+                {maintSched?.startAt && (
+                  <button type="button" onClick={clearMaintenanceSchedule} className="px-3 py-1.5 rounded-xl bg-rose-500/15 text-rose-400 text-[11px] font-black">✕ إلغاء الجدولة</button>
+                )}
+              </div>
+            </form>
+
+            {/* V5.6 Maintenance Reason + Multi-Select Exempt Students */}
+            <div className="pt-2.5 border-t border-slate-200 dark:border-[#213840] space-y-2.5 text-xs">
+              <div>
+                <label className="block text-[10px] font-black text-slate-400 mb-1">📝 سبب الصيانة الذي يظهر للطلاب (الفورية والمجدولة)</label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <select
+                    value={MAINT_REASONS.includes(mReason) ? mReason : '__custom__'}
+                    onChange={(e) => { if (e.target.value !== '__custom__') saveMaintReason(e.target.value); }}
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold text-[11px]"
+                  >
+                    {MAINT_REASONS.map((r) => <option key={r} value={r}>{r}</option>)}
+                    <option value="__custom__">سبب مخصص...</option>
+                  </select>
+                  <input
+                    value={mReason}
+                    onChange={(e) => setMReason(e.target.value)}
+                    onBlur={() => saveMaintReason(mReason.trim())}
+                    placeholder="اكتب سبباً مخصصاً للصيانة..."
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold text-[11px]"
+                  />
+                </div>
+              </div>
+
+              {(() => {
+                const allStu = Object.values(state.users || {}).filter((u) => u.role === 'student');
+                const q = exemptQuery.trim().toLowerCase();
+                const shownStu = !q ? allStu : allStu.filter((u) =>
+                  (u.fullName || '').toLowerCase().includes(q) ||
+                  (u.userKey || '').toLowerCase().includes(q) ||
+                  (u.studentId || '').toLowerCase().includes(q)
+                );
+                return (
+                  <div className="space-y-2 p-3 rounded-2xl bg-slate-50 dark:bg-[#0d181c] border border-emerald-500/25">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-black text-emerald-400">✅ طلاب مستثنون من الصيانة (يذاكرون عادي): {exemptUsers.length}</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => updateExemptUsers([...exemptUsers, ...shownStu.map((u) => u.userKey)], `تم تحديد ${shownStu.length} طالب للاستثناء ✓`)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 text-[10px] font-black"
+                        >
+                          تحديد الكل ({shownStu.length})
+                        </button>
+                        {exemptUsers.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => updateExemptUsers([], 'تم مسح قائمة الطلاب المستثنين ✓')}
+                            className="px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-400 text-[10px] font-black"
+                          >
+                            مسح التحديد
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <input
+                      value={exemptQuery}
+                      onChange={(e) => setExemptQuery(e.target.value)}
+                      placeholder="🔍 ابحث بالاسم أو @username أو كود ST-xxx لاختيار أكثر من طالب..."
+                      className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-[#081014] border border-slate-200 dark:border-[#243d46] text-[11px] font-bold"
+                    />
+                    <div className="max-h-40 overflow-y-auto custom-scroll grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {shownStu.map((stu) => {
+                        const checked = exemptUsers.includes(stu.userKey);
+                        return (
+                          <label
+                            key={stu.userKey}
+                            className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer transition ${checked ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300' : 'bg-white dark:bg-[#112026] border-slate-200 dark:border-[#213840] text-slate-300'}`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                const next = checked ? exemptUsers.filter((k) => k !== stu.userKey) : [...exemptUsers, stu.userKey];
+                                updateExemptUsers(next);
+                              }}
+                              className="accent-emerald-500 shrink-0"
+                            />
+                            <span className="truncate">{stu.fullName} ({stu.studentId})</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
           </div>
         </div>
       )}

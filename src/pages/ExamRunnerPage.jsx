@@ -147,6 +147,174 @@ export default function ExamRunnerPage() {
     showToast('تم إرسال بلاغك للأدمن بنجاح ✓', 'success');
   };
 
+  if (submittedResult && reviewOpen) {
+    const myBms = state.bookmarks?.[currentUserKey] || [];
+    const finalAnsMap = submittedResult.finalAnswers || {};
+    const enriched = questions.map((item, qi) => {
+      const oIdx = typeof item.origIdx === 'number' ? item.origIdx : qi;
+      const chosenIdx = finalAnsMap[qi];
+      const isCorrect = chosenIdx === item.correct;
+      const isBm = myBms.some((b) => b.examId === exam.id && b.qIdx === oIdx);
+      return { item, qi, oIdx, chosenIdx, isCorrect, isBm };
+    });
+    const counts = {
+      all: enriched.length,
+      wrong: enriched.filter((x) => !x.isCorrect).length,
+      correct: enriched.filter((x) => x.isCorrect).length,
+      bookmarked: enriched.filter((x) => x.isBm).length
+    };
+    const list = enriched.filter((x) => {
+      if (reviewFilter === 'wrong') return !x.isCorrect;
+      if (reviewFilter === 'correct') return x.isCorrect;
+      if (reviewFilter === 'bookmarked') return x.isBm;
+      return true;
+    });
+    const safeIdx = Math.min(reviewIdx, Math.max(0, list.length - 1));
+    const cur = list[safeIdx] || null;
+    return (
+      <div className="max-w-3xl mx-auto space-y-5 animate-fade pb-6">
+        {/* Full-Page Header */}
+        <div className="glass-card rounded-3xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 border border-kh-accent/35">
+          <div className="min-w-0">
+            <div className="text-xs font-black text-kh-accent">📋 مراجعة ورقة الإجابة الكاملة</div>
+            <h1 className="font-black text-sm sm:text-base truncate mt-0.5">{exam.title}</h1>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReviewOpen(false)}
+            className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-[#192d35] hover:bg-kh-accent hover:text-[#0c171b] text-xs font-black transition shrink-0"
+          >
+            ← العودة لصفحة النتيجة
+          </button>
+        </div>
+
+        {/* 4 Filter Tabs */}
+        <div className="flex flex-wrap gap-2">
+          {[
+            ['all', `الكل (${counts.all})`],
+            ['wrong', `❌ الخاطئة (${counts.wrong})`],
+            ['correct', `✅ الصحيحة (${counts.correct})`],
+            ['bookmarked', `🔖 للمراجعة (${counts.bookmarked})`]
+          ].map(([fk, lbl]) => (
+            <button
+              key={fk}
+              type="button"
+              onClick={() => { setReviewFilter(fk); setReviewIdx(0); }}
+              className={`px-3.5 py-2 rounded-xl text-xs font-black transition ${reviewFilter === fk ? 'bg-kh-accent text-[#0c171b] shadow-md' : 'glass-card text-slate-400'}`}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+
+        {!cur ? (
+          <div className="glass-card rounded-3xl p-10 text-center text-sm font-bold text-slate-400">
+            لا توجد أسئلة في هذا التصنيف.
+          </div>
+        ) : (
+          <>
+            {/* Spacious Question Number Navigator */}
+            <div className="glass-card rounded-2xl p-3 flex flex-wrap gap-2">
+              {list.map((entry, pos) => {
+                const active = pos === safeIdx;
+                return (
+                  <button
+                    key={entry.qi}
+                    type="button"
+                    onClick={() => setReviewIdx(pos)}
+                    className={`w-9 h-9 rounded-xl font-black font-latin text-xs transition flex items-center justify-center relative ${
+                      active
+                        ? 'bg-kh-accent text-[#0c171b] ring-2 ring-white scale-105'
+                        : entry.isCorrect
+                          ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                          : 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
+                    }`}
+                  >
+                    {entry.qi + 1}
+                    {entry.isBm && <span className="absolute -top-1.5 -right-1 text-[10px]">🔖</span>}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Full-Width Exam-Style Question Card */}
+            <div className="glass-card rounded-3xl p-5 sm:p-6 space-y-4 border border-slate-200 dark:border-[#243d46]">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-[#213840]">
+                <span className="text-xs font-black text-kh-accent">
+                  سؤال #{cur.qi + 1} من {questions.length} {cur.item.topic ? `• ${cur.item.topic}` : ''}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {cur.isBm && <span className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-kh-gold text-[11px] font-black">🔖 محفوظ للمراجعة</span>}
+                  <span className={`px-2.5 py-1 rounded-lg text-[11px] font-black ${cur.isCorrect ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'}`}>
+                    {cur.isCorrect ? '✅ إجابتك صحيحة' : cur.chosenIdx === undefined ? '⚠️ لم تُجب' : '❌ إجابتك خاطئة'}
+                  </span>
+                </div>
+              </div>
+
+              <h2 className="text-base sm:text-lg font-black leading-relaxed">{cur.item.q}</h2>
+
+              {/* Full-Width 4 Choices (Badges on clean bottom row so Arabic text never squeezes!) */}
+              <div className="space-y-2.5">
+                {(cur.item.options || []).map((opt, oi) => {
+                  const isStudentChoice = cur.chosenIdx === oi;
+                  const isRightOpt = cur.item.correct === oi;
+                  let cls = 'bg-slate-50 dark:bg-[#0d181c] border-slate-200 dark:border-[#213840] text-slate-500 dark:text-slate-300';
+                  if (isRightOpt) cls = 'bg-emerald-500/15 border-emerald-500 text-emerald-900 dark:text-emerald-200';
+                  else if (isStudentChoice && !isRightOpt) cls = 'bg-rose-500/15 border-rose-500 text-rose-900 dark:text-rose-200';
+                  return (
+                    <div key={oi} className={`w-full p-3.5 sm:p-4 rounded-2xl border-2 space-y-2 transition ${cls}`}>
+                      <div className="text-xs sm:text-sm font-black leading-relaxed">{opt}</div>
+                      {(isStudentChoice || isRightOpt) && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {isStudentChoice && (
+                            <span className="px-2.5 py-0.5 rounded-md bg-black/20 dark:bg-black/35 text-[10px] font-black">اختيارك</span>
+                          )}
+                          {isRightOpt && (
+                            <span className="px-2.5 py-0.5 rounded-md bg-emerald-500/25 text-emerald-400 text-[10px] font-black">✅ الإجابة الصحيحة</span>
+                          )}
+                          {isStudentChoice && !isRightOpt && (
+                            <span className="px-2.5 py-0.5 rounded-md bg-rose-500/25 text-rose-400 text-[10px] font-black">❌ إجابة خاطئة</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {cur.item.explanation && (
+                <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/35 text-xs sm:text-sm font-bold text-amber-200 leading-relaxed">
+                  💡 الشرح: {cur.item.explanation}
+                </div>
+              )}
+            </div>
+
+            {/* Spacious Next / Previous Bar */}
+            <div className="flex items-center justify-between gap-3">
+              <button
+                type="button"
+                disabled={safeIdx <= 0}
+                onClick={() => setReviewIdx((i) => Math.max(0, i - 1))}
+                className="px-5 py-2.5 rounded-xl glass-card text-xs font-black disabled:opacity-40"
+              >
+                → السؤال السابق
+              </button>
+              <span className="text-xs font-black text-slate-400 font-latin">{safeIdx + 1} / {list.length}</span>
+              <button
+                type="button"
+                disabled={safeIdx >= list.length - 1}
+                onClick={() => setReviewIdx((i) => Math.min(list.length - 1, i + 1))}
+                className="px-5 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black disabled:opacity-40"
+              >
+                السؤال التالي ←
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  }
+
   if (submittedResult) {
     const { att, topicStats, wrongQuestions } = submittedResult;
     const grade = getEgyptianGrade(att.pct);
@@ -191,150 +359,6 @@ export default function ExamRunnerPage() {
           </div>
         </div>
 
-        {/* V5.4 Interactive Exam-Style Full Review Screen (Navigator Pills + All 4 Choices + Filters) */}
-        <Modal open={reviewOpen} onClose={() => setReviewOpen(false)} title={`📋 مراجعة الامتحان كاملاً — ${exam.title}`}>
-          {(() => {
-            const myBms = state.bookmarks?.[currentUserKey] || [];
-            const finalAnsMap = submittedResult.finalAnswers || {};
-            const enriched = questions.map((item, qi) => {
-              const oIdx = typeof item.origIdx === 'number' ? item.origIdx : qi;
-              const chosenIdx = finalAnsMap[qi];
-              const isCorrect = chosenIdx === item.correct;
-              const isBm = myBms.some((b) => b.examId === exam.id && b.qIdx === oIdx);
-              return { item, qi, oIdx, chosenIdx, isCorrect, isBm };
-            });
-            const counts = {
-              all: enriched.length,
-              wrong: enriched.filter((x) => !x.isCorrect).length,
-              correct: enriched.filter((x) => x.isCorrect).length,
-              bookmarked: enriched.filter((x) => x.isBm).length
-            };
-            const list = enriched.filter((x) => {
-              if (reviewFilter === 'wrong') return !x.isCorrect;
-              if (reviewFilter === 'correct') return x.isCorrect;
-              if (reviewFilter === 'bookmarked') return x.isBm;
-              return true;
-            });
-            const safeIdx = Math.min(reviewIdx, Math.max(0, list.length - 1));
-            const cur = list[safeIdx] || null;
-            return (
-              <div className="space-y-3.5 text-xs">
-                {/* 4 Filter Tabs */}
-                <div className="flex flex-wrap gap-1.5">
-                  {[
-                    ['all', `الكل (${counts.all})`],
-                    ['wrong', `❌ الخاطئة (${counts.wrong})`],
-                    ['correct', `✅ الصحيحة (${counts.correct})`],
-                    ['bookmarked', `🔖 للمراجعة (${counts.bookmarked})`]
-                  ].map(([fk, lbl]) => (
-                    <button
-                      key={fk}
-                      type="button"
-                      onClick={() => { setReviewFilter(fk); setReviewIdx(0); }}
-                      className={`px-3 py-1.5 rounded-xl font-black transition ${reviewFilter === fk ? 'bg-kh-accent text-[#0c171b]' : 'bg-slate-200 dark:bg-[#192d35] text-slate-400'}`}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-
-                {!cur ? (
-                  <div className="text-center py-8 font-bold text-slate-400">لا توجد أسئلة في هذا التصنيف.</div>
-                ) : (
-                  <>
-                    {/* Question Number Navigator Pills */}
-                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto custom-scroll p-1.5 rounded-xl bg-slate-100/70 dark:bg-[#0d181c]">
-                      {list.map((entry, pos) => {
-                        const active = pos === safeIdx;
-                        return (
-                          <button
-                            key={entry.qi}
-                            type="button"
-                            onClick={() => setReviewIdx(pos)}
-                            className={`w-8 h-8 rounded-lg font-black font-latin text-[11px] transition flex items-center justify-center relative ${
-                              active
-                                ? 'bg-kh-accent text-[#0c171b] ring-2 ring-white scale-105'
-                                : entry.isCorrect
-                                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                                  : 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
-                            }`}
-                          >
-                            {entry.qi + 1}
-                            {entry.isBm && <span className="absolute -top-1 -right-1 text-[9px]">🔖</span>}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Full Exam-Style Question Card with all 4 Choices */}
-                    <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-black text-kh-accent">
-                          سؤال #{cur.qi + 1} من {questions.length} {cur.item.topic ? `• ${cur.item.topic}` : ''}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          {cur.isBm && <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-kh-gold text-[10px] font-black">🔖 محفوظ للمراجعة</span>}
-                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${cur.isCorrect ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'}`}>
-                            {cur.isCorrect ? '✅ إجابتك صحيحة' : cur.chosenIdx === undefined ? '⚠️ لم تُجب' : '❌ إجابتك خاطئة'}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="text-sm font-black text-slate-900 dark:text-white leading-relaxed">{cur.item.q}</div>
-
-                      <div className="space-y-2">
-                        {(cur.item.options || []).map((opt, oi) => {
-                          const isStudentChoice = cur.chosenIdx === oi;
-                          const isRightOpt = cur.item.correct === oi;
-                          let cls = 'bg-white dark:bg-[#112026] border-slate-200 dark:border-[#213840] text-slate-400';
-                          if (isRightOpt) cls = 'bg-emerald-500/15 border-emerald-500 text-emerald-300';
-                          else if (isStudentChoice && !isRightOpt) cls = 'bg-rose-500/15 border-rose-500 text-rose-300';
-                          return (
-                            <div key={oi} className={`p-3 rounded-xl border font-bold flex items-center justify-between gap-2 ${cls}`}>
-                              <span>{opt}</span>
-                              <div className="flex items-center gap-1 shrink-0 text-[10px] font-black">
-                                {isStudentChoice && <span className="px-2 py-0.5 rounded-md bg-black/25">اختيارك</span>}
-                                {isRightOpt && <span className="text-emerald-400">✅ الصحيح</span>}
-                                {isStudentChoice && !isRightOpt && <span className="text-rose-400">❌ خطأ</span>}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      {cur.item.explanation && (
-                        <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] font-bold text-amber-200">
-                          💡 الشرح: {cur.item.explanation}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Next / Previous Navigation */}
-                    <div className="flex items-center justify-between gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={safeIdx <= 0}
-                        onClick={() => setReviewIdx((i) => Math.max(0, i - 1))}
-                        className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-[#192d35] font-black disabled:opacity-40"
-                      >
-                        → السؤال السابق
-                      </button>
-                      <span className="font-black text-slate-400 font-latin">{safeIdx + 1} / {list.length}</span>
-                      <button
-                        type="button"
-                        disabled={safeIdx >= list.length - 1}
-                        onClick={() => setReviewIdx((i) => Math.min(list.length - 1, i + 1))}
-                        className="px-4 py-2 rounded-xl bg-kh-accent text-[#0c171b] font-black disabled:opacity-40"
-                      >
-                        السؤال التالي ←
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            );
-          })()}
-        </Modal>
       </div>
     );
   }

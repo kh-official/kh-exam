@@ -15,6 +15,8 @@ export default function LeaderboardPage() {
   const { state, activeTerm, activeTermSubjects, activeTermSubjectIds, currentUserKey, isAdmin, startExam, isExamVisibleToStudent } = useApp();
   const [subFilter, setSubFilter] = useState('all');
   const [showSimExams, setShowSimExams] = useState(false);
+  const [simSubId, setSimSubId] = useState(null);
+  const [simChapId, setSimChapId] = useState(null); // chapterId | '__comp__'
 
   const rows = useMemo(() => {
     return computeFirstAttemptLeaderboard({
@@ -97,23 +99,127 @@ export default function LeaderboardPage() {
           </div>
           <button
             type="button"
-            onClick={() => setShowSimExams((v) => !v)}
+            onClick={() => { setShowSimExams((v) => !v); setSimSubId(null); setSimChapId(null); }}
             className="px-3.5 py-2 rounded-xl bg-kh-gold text-[#0c171b] text-xs font-black shrink-0"
           >
             {showSimExams ? 'إخفاء الامتحانات ▲' : '🚀 حل امتحان بنظام المحاكاة'}
           </button>
         </div>
         {showSimExams && (() => {
-          const simExams = (state.exams || []).filter((ex) =>
-            ex.termId === activeTerm?.id && isExamVisibleToStudent(ex) && (subFilter === 'all' || ex.subjectId === subFilter)
-          );
-          return !simExams.length ? (
-            <div className="text-xs font-bold text-slate-400 py-1">لا توجد امتحانات منشورة متاحة حالياً في هذا التصنيف.</div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
-              {simExams.map((ex) => {
-                const sName = state.subjects.find((s) => s.id === ex.subjectId)?.name || '';
-                return (
+          const availExams = (state.exams || []).filter((ex) => ex.termId === activeTerm?.id && isExamVisibleToStudent(ex));
+          const lessonChapByExam = {};
+          (state.lessons || []).forEach((l) => {
+            (l.linkedExamIds || []).forEach((eid) => { if (l.chapterId && !lessonChapByExam[eid]) lessonChapByExam[eid] = l.chapterId; });
+          });
+          const getExamChapters = (ex) => {
+            if (Array.isArray(ex.chapters) && ex.chapters.length) return ex.chapters;
+            if (ex.chapterId) return [ex.chapterId];
+            if (lessonChapByExam[ex.id]) return [lessonChapByExam[ex.id]];
+            return [];
+          };
+          const isCompExam = (ex) => ex.category === 'exam' || getExamChapters(ex).length === 0 || getExamChapters(ex).length > 1;
+
+          // Step 1: Subjects list
+          if (!simSubId) {
+            const subsWithExams = activeTermSubjects.filter((s) => availExams.some((e) => e.subjectId === s.id));
+            return !subsWithExams.length ? (
+              <div className="text-xs font-bold text-slate-400 py-1">لا توجد امتحانات متاحة حالياً في هذا الترم.</div>
+            ) : (
+              <div className="space-y-2 pt-1">
+                <div className="text-[11px] font-black text-slate-400">1) اختر المادة الدراسية:</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {subsWithExams.map((s) => {
+                    const cnt = availExams.filter((e) => e.subjectId === s.id).length;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => { setSimSubId(s.id); setSimChapId(null); }}
+                        className="text-right p-3 rounded-xl bg-slate-900/60 border border-kh-accent/35 hover:border-kh-gold transition flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-black text-white truncate">📚 {s.name}</div>
+                          <div className="text-[10px] font-bold text-slate-400">{cnt} امتحان متاح</div>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-lg bg-kh-accent/20 text-kh-accent text-[10px] font-black shrink-0">فتح ←</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          }
+
+          const chosenSub = activeTermSubjects.find((s) => s.id === simSubId);
+          const subExams = availExams.filter((e) => e.subjectId === simSubId);
+
+          // Step 2: Chapters + Comprehensive (شوامل)
+          if (!simChapId) {
+            const compList = subExams.filter(isCompExam);
+            const chapsWithExams = (chosenSub?.chapters || []).filter((ch) =>
+              subExams.some((e) => !isCompExam(e) && getExamChapters(e).includes(ch.id))
+            );
+            return (
+              <div className="space-y-2.5 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-black text-kh-gold">2) {chosenSub?.name} — اختر الفصل أو الشوامل:</div>
+                  <button type="button" onClick={() => setSimSubId(null)} className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 text-[10px] font-black">→ كل المواد</button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {chapsWithExams.map((ch) => {
+                    const cnt = subExams.filter((e) => !isCompExam(e) && getExamChapters(e).includes(ch.id)).length;
+                    return (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        onClick={() => setSimChapId(ch.id)}
+                        className="text-right p-3 rounded-xl bg-slate-900/60 border border-sky-500/35 hover:border-kh-accent transition flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-black text-white truncate">📂 {ch.name || ch.title}</div>
+                          <div className="text-[10px] font-bold text-slate-400">{cnt} امتحان</div>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-lg bg-sky-500/20 text-sky-300 text-[10px] font-black shrink-0">عرض ←</span>
+                      </button>
+                    );
+                  })}
+                  {compList.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSimChapId('__comp__')}
+                      className="text-right p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 hover:border-kh-gold transition flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-black text-kh-gold truncate">🏆 الامتحانات الشاملة والفاينل</div>
+                        <div className="text-[10px] font-bold text-amber-200/80">{compList.length} امتحان شامل</div>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-kh-gold text-[10px] font-black shrink-0">عرض ←</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          }
+
+          // Step 3: Exams inside chosen Chapter or Comprehensive
+          const finalExams = simChapId === '__comp__'
+            ? subExams.filter(isCompExam)
+            : subExams.filter((e) => !isCompExam(e) && getExamChapters(e).includes(simChapId));
+          const chapLabel = simChapId === '__comp__'
+            ? '🏆 الامتحانات الشاملة'
+            : (chosenSub?.chapters || []).find((c) => c.id === simChapId)?.name || 'الفصل';
+
+          return (
+            <div className="space-y-2.5 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] font-black text-kh-accent">3) {chosenSub?.name} • {chapLabel}</div>
+                <div className="flex items-center gap-1.5">
+                  <button type="button" onClick={() => setSimChapId(null)} className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 text-[10px] font-black">→ الفصول</button>
+                  <button type="button" onClick={() => { setSimSubId(null); setSimChapId(null); }} className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 text-[10px] font-black">كل المواد</button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {finalExams.map((ex) => (
                   <button
                     key={ex.id}
                     type="button"
@@ -122,12 +228,12 @@ export default function LeaderboardPage() {
                   >
                     <div className="min-w-0">
                       <div className="text-xs font-black text-white truncate">{ex.title}</div>
-                      <div className="text-[10px] font-bold text-slate-400 truncate">{sName} • {(ex.questions || []).length} سؤال</div>
+                      <div className="text-[10px] font-bold text-slate-400 truncate">{(ex.questions || []).length} سؤال • {ex.durationMin || 20} دقيقة</div>
                     </div>
-                    <span className="px-2 py-1 rounded-lg bg-kh-accent/20 text-kh-accent text-[10px] font-black shrink-0">محاكاة ←</span>
+                    <span className="px-2.5 py-1 rounded-lg bg-kh-accent/20 text-kh-accent text-[10px] font-black shrink-0">محاكاة ←</span>
                   </button>
-                );
-              })}
+                ))}
+              </div>
             </div>
           );
         })()}

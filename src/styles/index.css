@@ -60,3 +60,32 @@
   white-space: nowrap;
   color: #4ead8a;
 }
+
+/* V5.5 Unified Sleek Custom RTL Dropdowns (<select>) Across Entire Platform */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%234ead8a' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: left 0.7rem center;
+  background-size: 1rem 1rem;
+  padding-left: 2.2rem !important;
+  cursor: pointer;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+select:focus {
+  outline: none;
+  border-color: #4ead8a !important;
+  box-shadow: 0 0 0 3px rgba(78, 173, 138, 0.22);
+}
+.dark select option {
+  background-color: #0e1b20;
+  color: #e2e8f0;
+  font-weight: 700;
+}
+select option {
+  background-color: #ffffff;
+  color: #0f172a;
+  font-weight: 700;
+}

@@ -13,6 +13,7 @@ export default function AdminNotificationsTab() {
   const [title, setTitle] = useState('');
   const [message, setMessage] = useState('');
   const [linkedExamId, setLinkedExamId] = useState('');
+  const [actionType, setActionType] = useState(''); // '' | wa_admin | wa_group | dm_admin
 
   // Reply to Question Error Report Modal
   const [replyRep, setReplyRep] = useState(null);
@@ -31,9 +32,10 @@ export default function AdminNotificationsTab() {
       title: title.trim() || (effectiveMode === 'private' ? 'رسالة خاصة من الإدارة KH' : '📢 إشعار عام KH EXAM'),
       message: message.trim(),
       examId: linkedExamId,
+      actionType: actionType || '',
       targetUserKey: effectiveMode === 'private' ? targetUser : ''
     });
-    setTitle(''); setMessage(''); setLinkedExamId('');
+    setTitle(''); setMessage(''); setLinkedExamId(''); setActionType('');
     showToast('تم إرسال الإشعار بنجاح ✓', 'success');
   };
 
@@ -123,16 +125,63 @@ export default function AdminNotificationsTab() {
           <option value="">— بدون ربط بامتحان —</option>
           {termExams.map((ex) => <option key={ex.id} value={ex.id}>ربط بـ: {ex.title}</option>)}
         </select>
+        <select value={actionType} onChange={(e) => setActionType(e.target.value)} className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-kh-accent/35 text-xs font-bold">
+          <option value="">— بدون زر تواصل/إجراء سريع —</option>
+          <option value="wa_admin">💬 زر تواصل مباشر مع الأدمن على واتساب</option>
+          <option value="wa_group">👥 زر فتح جروب الواتساب الرسمي</option>
+          <option value="dm_admin">🎫 زر فتح تذكرة / محادثة مباشرة مع الأدمن داخل المنصة</option>
+        </select>
         <button type="submit" className="px-5 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black inline-flex items-center gap-1.5">
           <Send className="w-4 h-4" /><span>إرسال الإشعار الآن</span>
         </button>
       </form>
 
-      {/* Question Error Reports Queue */}
+      {/* Question Error Reports Queue (V5.5 Cleanup Controls) */}
       <div className="glass-card rounded-3xl p-5 space-y-3">
-        <h2 className="font-black text-base flex items-center gap-2 text-rose-400">
-          <Flag className="w-5 h-5" /><span>بلاغات أخطاء الأسئلة الواردة من الطلاب ({reports.length})</span>
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-black text-base flex items-center gap-2 text-rose-400">
+            <Flag className="w-5 h-5" /><span>بلاغات أخطاء الأسئلة الواردة من الطلاب ({reports.length})</span>
+          </h2>
+          {reports.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {reports.some((r) => r.resolved) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const resolvedIds = reports.filter((r) => r.resolved).map((r) => r.id);
+                    if (!window.confirm(`حذف جميع البلاغات التي تم الرد عليها (${resolvedIds.length} بلاغ)؟`)) return;
+                    const delMap = Object.fromEntries(resolvedIds.map((id) => [id, Date.now()]));
+                    updateState((prev) => ({
+                      ...prev,
+                      deletedReportIds: { ...(prev.deletedReportIds || {}), ...delMap },
+                      questionReports: (prev.questionReports || []).filter((r) => !delMap[r.id])
+                    }), { immediate: true });
+                    showToast(`تم حذف ${resolvedIds.length} بلاغ تم الرد عليه ✓`, 'success');
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-amber-500/15 text-kh-gold border border-amber-500/30 text-[11px] font-black"
+                >
+                  🧹 حذف التي تم الرد عليها ({reports.filter((r) => r.resolved).length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (!window.confirm(`⚠️ حذف جميع بلاغات أخطاء الأسئلة بالكامل (${reports.length} بلاغ)؟`)) return;
+                  const delMap = Object.fromEntries(reports.map((r) => [r.id, Date.now()]));
+                  updateState((prev) => ({
+                    ...prev,
+                    deletedReportIds: { ...(prev.deletedReportIds || {}), ...delMap },
+                    questionReports: []
+                  }), { immediate: true });
+                  showToast('تم مسح جميع البلاغات بنجاح ✓', 'info');
+                }}
+                className="px-3 py-1.5 rounded-xl bg-rose-500/15 text-rose-400 border border-rose-500/30 text-[11px] font-black inline-flex items-center gap-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" /><span>حذف الكل</span>
+              </button>
+            </div>
+          )}
+        </div>
         {!reports.length ? (
           <div className="text-center py-6 text-xs font-bold text-slate-400">لا توجد بلاغات أخطاء أسئلة حالياً.</div>
         ) : (
@@ -141,7 +190,25 @@ export default function AdminNotificationsTab() {
               <div key={r.id} className={`p-4 rounded-2xl border space-y-1.5 ${r.resolved ? 'bg-emerald-500/5 border-emerald-500/30' : 'bg-rose-500/5 border-rose-500/35'}`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-black text-kh-gold">{r.examTitle} • سؤال #{r.qIdx + 1}</span>
-                  <span className="text-[10px] font-bold text-slate-400">{r.byName} • {formatArabicDate(r.createdAt)}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-bold text-slate-400">{r.byName} • {formatArabicDate(r.createdAt)}</span>
+                    <button
+                      type="button"
+                      title="حذف هذا البلاغ"
+                      onClick={() => {
+                        if (!window.confirm('حذف هذا البلاغ نهائياً؟')) return;
+                        updateState((prev) => ({
+                          ...prev,
+                          deletedReportIds: { ...(prev.deletedReportIds || {}), [r.id]: Date.now() },
+                          questionReports: (prev.questionReports || []).filter((x) => x.id !== r.id)
+                        }), { immediate: true });
+                        showToast('تم حذف البلاغ ✓', 'info');
+                      }}
+                      className="p-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
                 <div className="text-xs font-bold text-slate-300">«{r.qPreview}»</div>
                 <div className="text-xs font-extrabold text-rose-300">ملاحظة الطالب: {r.note}</div>

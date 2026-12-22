@@ -1,16 +1,19 @@
 import React from 'react';
-import { X, ArrowLeft, BookOpen, FileText } from 'lucide-react';
+import { X, ArrowLeft, BookOpen, FileText, MessageCircle } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { formatArabicDate } from '../../utils/formatters';
 
 export default function NotifDrawer() {
   const {
     state, notifOpen, setNotifOpen, visibleNotifications,
-    markAllNotifsRead, effectiveReadMap, currentUserKey, openLesson, startExam
+    markAllNotifsRead, effectiveReadMap, currentUserKey, isAdmin,
+    isExamVisibleToStudent, openLesson, startExam, setView, showToast
   } = useApp();
 
   if (!notifOpen) return null;
   const readMap = effectiveReadMap || state.readNotifs?.[currentUserKey] || {};
+  const waAdminUrl = state.config?.whatsappAdminUrl || '';
+  const waGroupUrl = state.config?.whatsappGroupUrl || '';
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
@@ -34,6 +37,10 @@ export default function NotifDrawer() {
           ) : (
             visibleNotifications.map((n) => {
               const isRead = Boolean(readMap[n.id]);
+              const linkedLesson = n.lessonId ? (state.lessons || []).find((l) => l.id === n.lessonId) : null;
+              const canOpenLesson = Boolean(linkedLesson && (isAdmin || linkedLesson.published));
+              const linkedExam = n.examId ? (state.exams || []).find((e) => e.id === n.examId) : null;
+              const canOpenExam = Boolean(linkedExam && (isAdmin || isExamVisibleToStudent(linkedExam)));
               return (
                 <div
                   key={n.id}
@@ -49,7 +56,7 @@ export default function NotifDrawer() {
                   </div>
                   <p className="text-xs font-bold leading-relaxed">{n.message}</p>
                   <div className="flex flex-wrap gap-2">
-                    {n.lessonId && (
+                    {canOpenLesson && (
                       <button
                         type="button"
                         onClick={() => { setNotifOpen(false); openLesson(n.lessonId); }}
@@ -58,17 +65,49 @@ export default function NotifDrawer() {
                         <BookOpen className="w-3.5 h-3.5" /><span>افتح الشرح</span><ArrowLeft className="w-3 h-3" />
                       </button>
                     )}
-                    {n.examId && (
+                    {canOpenExam && (
                       <button
                         type="button"
                         onClick={() => {
-                          const ex = state.exams.find((e) => e.id === n.examId);
+                          if (!isAdmin && !isExamVisibleToStudent(linkedExam)) {
+                            showToast('هذا الامتحان غير متاح حالياً', 'warning');
+                            return;
+                          }
                           setNotifOpen(false);
-                          if (ex) startExam(ex, 'exam');
+                          startExam(linkedExam, 'exam');
                         }}
                         className="px-3 py-1 rounded-lg bg-kh-accent/15 text-kh-accent text-xs font-black inline-flex items-center gap-1"
                       >
                         <FileText className="w-3.5 h-3.5" /><span>اذهب للامتحان</span><ArrowLeft className="w-3 h-3" />
+                      </button>
+                    )}
+                    {n.actionType === 'wa_admin' && waAdminUrl && (
+                      <a
+                        href={waAdminUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1 rounded-lg bg-emerald-500/20 text-emerald-400 border border-emerald-500/35 text-xs font-black inline-flex items-center gap-1"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" /><span>💬 تواصل مع الأدمن على واتساب</span>
+                      </a>
+                    )}
+                    {n.actionType === 'wa_group' && waGroupUrl && (
+                      <a
+                        href={waGroupUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1 rounded-lg bg-sky-500/20 text-sky-300 border border-sky-500/35 text-xs font-black inline-flex items-center gap-1"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" /><span>👥 افتح جروب الواتساب</span>
+                      </a>
+                    )}
+                    {n.actionType === 'dm_admin' && (
+                      <button
+                        type="button"
+                        onClick={() => { setNotifOpen(false); setView('chat'); }}
+                        className="px-3 py-1 rounded-lg bg-amber-500/20 text-kh-gold border border-amber-500/35 text-xs font-black inline-flex items-center gap-1"
+                      >
+                        <span>🎫 افتح محادثة / تذكرة مع الأدمن</span><ArrowLeft className="w-3 h-3" />
                       </button>
                     )}
                   </div>

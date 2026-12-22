@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from './context/AppContext';
 import { getUpcomingHolidayNeedingPrompt } from './utils/scheduleHelpers';
 import { broadcastLiveSignal } from './services/dataService';
@@ -21,7 +21,7 @@ import ProfilePage from './pages/ProfilePage';
 import AdminLayout from './pages/admin/AdminLayout';
 
 export default function App() {
-  const { state, updateState, currentUser, currentUserKey, isAdmin, activeTerm, view, toast, showToast, logout } = useApp();
+  const { state, updateState, currentUser, currentUserKey, isAdmin, isSuperAdmin, activeTerm, view, toast, showToast, logout } = useApp();
   const [pickGroup, setPickGroup] = useState('A');
   const [pickSection, setPickSection] = useState('1');
   const [pickTrack, setPickTrack] = useState('accounting');
@@ -118,6 +118,29 @@ export default function App() {
     showToast(`تم حفظ مجموعتك (مجموعة ${pickGroup} — سكشن ${pickSection}) لهذا الترم ✓`, 'success');
   };
 
+  // V5.5.3 Live Scheduled Maintenance Engine (auto-switches without page reload)
+  const [maintTick, setMaintTick] = useState(() => Date.now());
+  const maintSched = state.config?.maintenanceSchedule || null;
+  useEffect(() => {
+    if (!maintSched?.startAt) return;
+    setMaintTick(Date.now());
+    const id = setInterval(() => setMaintTick(Date.now()), 15000);
+    return () => clearInterval(id);
+  }, [maintSched?.startAt, maintSched?.endAt]);
+
+  const schedStartMs = maintSched?.startAt ? new Date(maintSched.startAt).getTime() : NaN;
+  const schedEndMs = maintSched?.endAt ? new Date(maintSched.endAt).getTime() : NaN;
+  const isSchedMaintActive = Number.isFinite(schedStartMs) && maintTick >= schedStartMs && (!Number.isFinite(schedEndMs) || maintTick < schedEndMs);
+  const upcomingMaintMins = (Number.isFinite(schedStartMs) && maintTick < schedStartMs && (schedStartMs - maintTick) <= 3600000)
+    ? Math.max(1, Math.ceil((schedStartMs - maintTick) / 60000))
+    : 0;
+  const effectiveMaintOn = Boolean(state.config?.maintenanceMode) || isSchedMaintActive;
+  const effectiveMaintLockSub = state.config?.maintenanceMode
+    ? Boolean(state.config?.maintenanceLockSubAdmins)
+    : Boolean(maintSched?.lockSubAdmins);
+  const isExemptFromMaint = Boolean(currentUser?.userKey && Array.isArray(state.config?.maintenanceExemptUsers) && state.config.maintenanceExemptUsers.includes(String(currentUser.userKey).toLowerCase()));
+  const blockedByMaint = effectiveMaintOn && !isExemptFromMaint && (!isAdmin || (effectiveMaintLockSub && !isSuperAdmin));
+
   return (
     <>
       {!currentUser ? (
@@ -133,13 +156,13 @@ export default function App() {
             <button type="button" onClick={logout} className="w-full py-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-black">تسجيل الخروج</button>
           </div>
         </div>
-      ) : state.config?.maintenanceMode && !isAdmin ? (
+      ) : blockedByMaint ? (
         <div className="min-h-screen flex items-center justify-center p-6 bg-gradient-to-br from-[#081115] via-[#0e1d23] to-[#081115] text-white">
           <div className="glass-card glass-glow rounded-3xl p-8 max-w-md w-full text-center space-y-4">
             <div className="text-5xl">🚧</div>
             <h1 className="text-2xl font-black text-kh-gold">المنصة في وضع الصيانة والتحديث</h1>
             <p className="text-xs font-bold text-slate-300 leading-relaxed">
-              نقوم حالياً بتحديث {state.config?.platformName || 'KH EXAM'} وإضافة محتوى جديد لضمان أفضل تجربة لك. سنعود خلال دقائق!
+              {state.config?.maintenanceReason || `نقوم حالياً بتحديث ${state.config?.platformName || 'KH EXAM'} وإضافة محتوى جديد لضمان أفضل تجربة لك. سنعود خلال دقائق!`}
             </p>
             <div className="flex items-center justify-center gap-2 pt-2">
               <button type="button" onClick={() => window.location.reload()} className="px-4 py-2 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">تحديث الصفحة ↻</button>
@@ -153,9 +176,14 @@ export default function App() {
         <div className="min-h-screen flex bg-slate-50 dark:bg-kh-bg text-slate-900 dark:text-slate-100">
           <Sidebar />
           <div className="flex-1 flex flex-col min-w-0">
-            {state.config?.maintenanceMode && isAdmin && (
+            {effectiveMaintOn && isAdmin && (
               <div className="bg-rose-600 text-white px-4 py-1.5 text-center text-xs font-black">
-                🚧 وضع الصيانة مفعّل حالياً (المنصة مغلقة عن الطلاب ومفتوحة للإدارة فقط)
+                {effectiveMaintLockSub ? '🚧 وضع الصيانة مفعّل حالياً (مغلقة عن الطلاب والأدمن الفرعيين — مفتوحة لـ KH فقط)' : '🚧 وضع الصيانة مفعّل حالياً (المنصة مغلقة عن الطلاب ومفتوحة للإدارة فقط)'}
+              </div>
+            )}
+            {!effectiveMaintOn && upcomingMaintMins > 0 && (
+              <div className="bg-amber-500/90 text-[#0c171b] px-4 py-1.5 text-center text-xs font-black">
+                ⏰ تنبيه صيانة مجدولة: ستدخل المنصة وضع الصيانة تلقائياً خلال {upcomingMaintMins} دقيقة — يرجى إنهاء امتحانك قبل الموعد.
               </div>
             )}
             {state.config?.urgentBanner && (

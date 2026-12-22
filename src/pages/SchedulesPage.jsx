@@ -148,8 +148,8 @@ export default function SchedulesPage() {
                             <div className="flex flex-wrap items-center justify-between gap-1.5">
                               <span className={`font-black text-sm ${lec.status === 'canceled' ? 'line-through text-rose-300' : ''}`}>{sub?.name}</span>
                               <div className="flex flex-wrap items-center gap-1">
-                                <span className="px-2 py-0.5 rounded-md bg-slate-200 dark:bg-[#192d35] text-[10px] font-black">
-                                  {lec.sessionKind === 'section' ? 'سكشن' : 'محاضرة'}
+                                <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${lec.sessionKind === 'section' ? 'bg-purple-500/20 text-purple-300 border border-purple-500/35' : 'bg-sky-500/20 text-sky-300 border border-sky-500/35'}`}>
+                                  {lec.sessionKind === 'section' ? '🧪 سكشن' : '🎓 محاضرة'}
                                 </span>
                                 {eType === 'makeup' && <span className="px-2 py-0.5 rounded-md bg-orange-500/20 text-orange-400 text-[10px] font-black">🟠 تعويضية</span>}
                                 {eType === 'extra' && <span className="px-2 py-0.5 rounded-md bg-purple-500/20 text-purple-300 text-[10px] font-black">🟣 إضافية</span>}
@@ -225,8 +225,17 @@ export default function SchedulesPage() {
                 const sub = state.subjects.find((s) => s.id === item.subjectId);
                 const meta = SCHEDULE_TYPES.find((t) => t.id === item.scheduleType) || SCHEDULE_TYPES[0];
                 const dLeft = daysUntilDate(item.examDate);
+                const typeTheme = item.scheduleType === 'final'
+                  ? 'border-rose-500/40 bg-rose-500/[0.04]'
+                  : item.scheduleType === 'midterm'
+                    ? 'border-indigo-500/40 bg-indigo-500/[0.04]'
+                    : item.scheduleType === 'practical'
+                      ? 'border-emerald-500/40 bg-emerald-500/[0.04]'
+                      : item.scheduleType === 'makeup'
+                        ? 'border-orange-500/40 bg-orange-500/[0.04]'
+                        : 'border-amber-500/40 bg-amber-500/[0.04]';
                 return (
-                  <div key={item.id} className="glass-card rounded-2xl p-5 flex flex-col justify-between gap-3 border border-slate-200 dark:border-[#213840]">
+                  <div key={item.id} className={`glass-card rounded-2xl p-5 flex flex-col justify-between gap-3 border ${typeTheme}`}>
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <span className={`px-2.5 py-0.5 rounded-lg text-[11px] font-black border ${meta.badge}`}>{meta.label}</span>

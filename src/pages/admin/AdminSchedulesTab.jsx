@@ -16,6 +16,20 @@ export default function AdminSchedulesTab() {
   const [subTab, setSubTab] = useState('lectures'); // lectures | exam_sched | agenda | daily
   const [filterGroup, setFilterGroup] = useState('all');
   const [filterKind, setFilterKind] = useState('all'); // all | lecture | section
+  const [filterSection, setFilterSection] = useState('all'); // all | 1-2 | 3-4 ...
+  // V5.5.1 Quick Extra Lecture / Section Modal
+  const [extraModalOpen, setExtraModalOpen] = useState(false);
+  const [exKind, setExKind] = useState('lecture');
+  const [exGroup, setExGroup] = useState('A');
+  const [exSection, setExSection] = useState('1-2');
+  const [exWeekTarget, setExWeekTarget] = useState(thisSat);
+  const [exDay, setExDay] = useState(6);
+  const [exSub, setExSub] = useState(activeTermSubjects[0]?.id || '');
+  const [exStart, setExStart] = useState('10:00');
+  const [exEnd, setExEnd] = useState('12:00');
+  const [exHall, setExHall] = useState('');
+  const [exDoc, setExDoc] = useState('');
+  const [exNote, setExNote] = useState('موعد إضافي');
 
   const thisSat = getWeekStartSaturday();
   const nextSat = getNextWeekStartSaturday();
@@ -400,6 +414,53 @@ export default function AdminSchedulesTab() {
     showToast(nextStatus === 'canceled' ? 'تم تحديد الموعد كملغي وإشعار الطلاب ✓' : 'تمت إعادة تفعيل الموعد ✓', 'info');
   };
 
+  const openExtraModal = (src = null) => {
+    setExKind(src?.sessionKind === 'section' ? 'section' : 'lecture');
+    setExGroup(src?.group || (filterGroup !== 'all' ? filterGroup : 'A'));
+    setExSection(src?.section && src.section !== 'group_all' ? src.section : (filterSection !== 'all' ? filterSection : '1-2'));
+    setExWeekTarget(thisSat);
+    setExDay(src?.dayOfWeek ?? 6);
+    setExSub(src?.subjectId || activeTermSubjects[0]?.id || '');
+    setExStart(src?.startTime || '10:00');
+    setExEnd(src?.endTime || '12:00');
+    setExHall(src?.lectureHall || '');
+    setExDoc(src?.doctorName || '');
+    setExNote(src ? `حصة إضافية — ${state.subjects.find((s) => s.id === src.subjectId)?.name || ''}` : 'موعد إضافي');
+    setExtraModalOpen(true);
+  };
+
+  const saveExtraLecture = (e) => {
+    e.preventDefault();
+    if (!activeTerm?.id || !exSub) return;
+    const rec = {
+      id: uid('lec'),
+      termId: activeTerm.id,
+      dayOfWeek: Number(exDay),
+      subjectId: exSub,
+      sessionKind: exKind,
+      entryType: 'extra',
+      targetWeekStart: exWeekTarget,
+      group: exGroup,
+      section: exKind === 'section' ? exSection : 'group_all',
+      lectureHall: exHall.trim(),
+      doctorName: exDoc.trim(),
+      startTime: exStart,
+      endTime: exEnd,
+      status: 'normal',
+      urgentNote: exNote.trim()
+    };
+    updateState((prev) => ({ ...prev, lecturesSchedule: [rec, ...(prev.lecturesSchedule || [])] }), { immediate: true });
+    broadcastLiveSignal('sched_upsert', { kind: 'lecture', item: rec });
+    const sName = state.subjects.find((s) => s.id === exSub)?.name || '';
+    addNotification({
+      refId: rec.id,
+      title: `🟣 ${exKind === 'section' ? 'سكشن إضافي' : 'محاضرة إضافية'} — ${sName}`,
+      message: `${ARABIC_DAYS[rec.dayOfWeek]} (${formatWeekRangeAr(exWeekTarget)}) من ${formatTime12h(exStart)} إلى ${formatTime12h(exEnd)} • ${formatLectureAudience(rec)}${exHall.trim() ? ` • ${exHall.trim()}` : ''}`
+    });
+    setExtraModalOpen(false);
+    showToast('تمت إضافة الموعد الإضافي وإشعار الطلاب فوراً 🟣✓', 'success');
+  };
+
   const openMakeupModal = (lec) => {
     setMakeupSource(lec);
     setMDay(lec.dayOfWeek);
@@ -481,7 +542,8 @@ export default function AdminSchedulesTab() {
   const termLectures = (state.lecturesSchedule || [])
     .filter((l) => l.termId === activeTerm?.id)
     .filter((l) => filterGroup === 'all' || l.group === filterGroup)
-    .filter((l) => filterKind === 'all' || (l.sessionKind || 'lecture') === filterKind);
+    .filter((l) => filterKind === 'all' || (l.sessionKind || 'lecture') === filterKind)
+    .filter((l) => filterKind !== 'section' || filterSection === 'all' || String(l.section || '') === filterSection);
 
   // V5.3 Smart Schedule Image Reader (Gemini Vision Edge Function + JSON Import + Editable Preview)
   const [aiModalOpen, setAiModalOpen] = useState(false);
@@ -715,9 +777,18 @@ export default function AdminSchedulesTab() {
                 </button>
               ))}
               <span className="text-xs font-black text-slate-400 mr-2">النوع:</span>
-              <button type="button" onClick={() => setFilterKind('all')} className={`px-3 py-1.5 rounded-xl text-xs font-black ${filterKind === 'all' ? 'bg-white text-[#0c171b]' : 'glass-card text-slate-400'}`}>الكل ({termLectures.length})</button>
-              <button type="button" onClick={() => setFilterKind('lecture')} className={`px-3 py-1.5 rounded-xl text-xs font-black ${filterKind === 'lecture' ? 'bg-sky-500 text-white' : 'bg-sky-500/15 text-sky-300 border border-sky-500/30'}`}>🎓 محاضرات فقط</button>
+              <button type="button" onClick={() => { setFilterKind('all'); setFilterSection('all'); }} className={`px-3 py-1.5 rounded-xl text-xs font-black ${filterKind === 'all' ? 'bg-white text-[#0c171b]' : 'glass-card text-slate-400'}`}>الكل ({termLectures.length})</button>
+              <button type="button" onClick={() => { setFilterKind('lecture'); setFilterSection('all'); }} className={`px-3 py-1.5 rounded-xl text-xs font-black ${filterKind === 'lecture' ? 'bg-sky-500 text-white' : 'bg-sky-500/15 text-sky-300 border border-sky-500/30'}`}>🎓 محاضرات فقط</button>
               <button type="button" onClick={() => setFilterKind('section')} className={`px-3 py-1.5 rounded-xl text-xs font-black ${filterKind === 'section' ? 'bg-purple-500 text-white' : 'bg-purple-500/15 text-purple-300 border border-purple-500/30'}`}>🧪 سكاشن فقط</button>
+              {filterKind === 'section' && (
+                <select value={filterSection} onChange={(e) => setFilterSection(e.target.value)} className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-purple-500/45 text-xs font-black text-purple-200">
+                  <option value="all">كل السكاشن المزدوجة</option>
+                  {DOUBLE_SECTION_OPTIONS.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
+                </select>
+              )}
+              <button type="button" onClick={() => openExtraModal(null)} className="px-3 py-1.5 rounded-xl bg-fuchsia-500/20 hover:bg-fuchsia-500/30 text-fuchsia-300 border border-fuchsia-500/40 text-xs font-black">
+                🟣 + إضافة إضافية
+              </button>
             </div>
             {termLectures.length > 0 && (
               <button
@@ -760,6 +831,11 @@ export default function AdminSchedulesTab() {
                     <button type="button" onClick={() => toggleCancelLecture(lec)} className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black inline-flex items-center gap-1 ${lec.status === 'canceled' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'}`}>
                       {lec.status === 'canceled' ? <><CheckCircle2 className="w-3.5 h-3.5" /><span>إعادة تفعيل</span></> : <><Ban className="w-3.5 h-3.5" /><span>ملغية</span></>}
                     </button>
+                    {eType === 'regular' && (
+                      <button type="button" onClick={() => openExtraModal(lec)} className="px-2.5 py-1.5 rounded-xl bg-fuchsia-500/15 text-fuchsia-300 text-[11px] font-black inline-flex items-center gap-1">
+                        <span>🟣 إضافية</span>
+                      </button>
+                    )}
                     {eType === 'regular' && (
                       <button type="button" onClick={() => openMakeupModal(lec)} className="px-2.5 py-1.5 rounded-xl bg-orange-500/15 text-orange-400 text-[11px] font-black inline-flex items-center gap-1">
                         <CalendarPlus className="w-3.5 h-3.5" /><span>تعويضية</span>
@@ -1123,6 +1199,86 @@ export default function AdminSchedulesTab() {
           </div>
         );
       })()}
+
+      {/* V5.5.1 Modal: Quick Extra Lecture / Section Creator */}
+      <Modal open={extraModalOpen} onClose={() => setExtraModalOpen(false)} title="🟣 إضافة محاضرة أو سكشن إضافي">
+        <form onSubmit={saveExtraLecture} className="space-y-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block font-black text-fuchsia-300 mb-1">نوع الموعد الإضافي</label>
+              <select value={exKind} onChange={(e) => setExKind(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-fuchsia-500/40 font-bold">
+                <option value="lecture">🎓 محاضرة إضافية</option>
+                <option value="section">🧪 سكشن إضافي</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-black text-kh-gold mb-1">الأسبوع (الحالي أو القادم)</label>
+              <select value={exWeekTarget} onChange={(e) => setExWeekTarget(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/40 font-bold">
+                <option value={thisSat}>الأسبوع الحالي ({formatWeekRangeAr(thisSat)})</option>
+                <option value={nextSat}>الأسبوع القادم ({formatWeekRangeAr(nextSat)})</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-black text-slate-400 mb-1">المجموعة</label>
+              <select value={exGroup} onChange={(e) => setExGroup(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold">
+                {GROUP_OPTIONS.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
+              </select>
+            </div>
+            {exKind === 'section' ? (
+              <div>
+                <label className="block font-black text-purple-300 mb-1">السكشن المزدوج</label>
+                <select value={exSection} onChange={(e) => setExSection(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-purple-500/40 font-bold">
+                  {DOUBLE_SECTION_OPTIONS.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
+                </select>
+              </div>
+            ) : (
+              <div>
+                <label className="block font-black text-slate-400 mb-1">المادة الدراسية</label>
+                <select value={exSub} onChange={(e) => setExSub(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold">
+                  {activeTermSubjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+              </div>
+            )}
+            {exKind === 'section' && (
+              <div className="sm:col-span-2">
+                <label className="block font-black text-slate-400 mb-1">المادة الدراسية</label>
+                <select value={exSub} onChange={(e) => setExSub(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold">
+                  {activeTermSubjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+              </div>
+            )}
+            <div>
+              <label className="block font-black text-slate-400 mb-1">اليوم</label>
+              <select value={exDay} onChange={(e) => setExDay(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold">
+                {ARABIC_DAYS.map((d, i) => <option key={i} value={i}>{d}</option>)}
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <div>
+                <label className="block font-black text-kh-accent mb-1">⏰ من</label>
+                <input type="time" value={exStart} onChange={(e) => setExStart(e.target.value)} required className="w-full px-2 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-kh-accent/40 font-bold" />
+              </div>
+              <div>
+                <label className="block font-black text-kh-gold mb-1">⏰ إلى</label>
+                <input type="time" value={exEnd} onChange={(e) => setExEnd(e.target.value)} required className="w-full px-2 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/40 font-bold" />
+              </div>
+            </div>
+            <div>
+              <label className="block font-black text-slate-400 mb-1">المدرج / القاعة</label>
+              <input value={exHall} onChange={(e) => setExHall(e.target.value)} placeholder="مثلاً: مدرج D أو G008" className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" />
+            </div>
+            <div>
+              <label className="block font-black text-slate-400 mb-1">اسم الدكتور / المعيد</label>
+              <input value={exDoc} onChange={(e) => setExDoc(e.target.value)} placeholder="اختياري" className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" />
+            </div>
+          </div>
+          <div>
+            <label className="block font-black text-slate-400 mb-1">ملاحظة للطلاب</label>
+            <input value={exNote} onChange={(e) => setExNote(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" />
+          </div>
+          <button type="submit" className="w-full py-2.5 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-500 text-white font-black">حفظ الموعد الإضافي وإشعار الطلاب 🟣✓</button>
+        </form>
+      </Modal>
 
       {/* Modal: Quick Compensatory / Makeup Lecture Creator */}
       <Modal open={Boolean(makeupSource)} onClose={() => setMakeupSource(null)} title="🟠 إضافة محاضرة تعويضية">
