@@ -6,7 +6,7 @@ import { formatArabicDate } from '../../utils/formatters';
 export default function NotifDrawer() {
   const {
     state, notifOpen, setNotifOpen, visibleNotifications,
-    markAllNotifsRead, effectiveReadMap, currentUserKey, isAdmin,
+    markAllNotifsRead, effectiveReadMap, currentUserKey, isAdmin, isSuperAdmin,
     isExamVisibleToStudent, openLesson, startExam, setView, showToast
   } = useApp();
 
@@ -40,7 +40,7 @@ export default function NotifDrawer() {
               const linkedLesson = n.lessonId ? (state.lessons || []).find((l) => l.id === n.lessonId) : null;
               const canOpenLesson = Boolean(linkedLesson && (isAdmin || linkedLesson.published));
               const linkedExam = n.examId ? (state.exams || []).find((e) => e.id === n.examId) : null;
-              const canOpenExam = Boolean(linkedExam && (isAdmin || isExamVisibleToStudent(linkedExam)));
+              const canOpenExam = Boolean(linkedExam && (isSuperAdmin || (isAdmin && !linkedExam.isPrivateMaster) || isExamVisibleToStudent(linkedExam)));
               return (
                 <div
                   key={n.id}
@@ -69,7 +69,7 @@ export default function NotifDrawer() {
                       <button
                         type="button"
                         onClick={() => {
-                          if (!isAdmin && !isExamVisibleToStudent(linkedExam)) {
+                          if (!isSuperAdmin && !(isAdmin && !linkedExam.isPrivateMaster) && !isExamVisibleToStudent(linkedExam)) {
                             showToast('هذا الامتحان غير متاح حالياً', 'warning');
                             return;
                           }

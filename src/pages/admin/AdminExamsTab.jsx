@@ -136,18 +136,23 @@ export default function AdminExamsTab() {
     showToast('🔒 تم إخفاء جميع شروحات وامتحانات الترم عن الطلاب (محفوظة بالكامل عندك في الإدارة) ✓', 'success');
   };
 
-  const canSubPublishExam = (ex) => isSuperAdmin || (!state.config?.subAdminPublishGlobalLocked && (Boolean(ex.allowSubAdminPublish) || (ex.createdBy === currentUserKey && Boolean(currentUser?.permissions?.publish_exams))));
+  // V5.9 Unified 3-Way Publish Hierarchy: Global Switch -> Per-User Permission -> Per-Item Lock
+  const isExamItemLocked = (ex) => Boolean(state.config?.subAdminPublishGlobalLocked) || Boolean(ex.subAdminPublishLocked) || Boolean(ex.isPrivateMaster);
+  const canSubPublishExam = (ex) => isSuperAdmin || (!state.config?.subAdminPublishGlobalLocked && !ex.isPrivateMaster && !ex.subAdminPublishLocked && Boolean(currentUser?.permissions?.publish_exams));
 
   const toggleSubAdminAllowExam = (ex) => {
     if (!isSuperAdmin) return;
-    const nextAllow = !ex.allowSubAdminPublish;
-    const updatedEx = { ...ex, allowSubAdminPublish: nextAllow, updatedAt: new Date().toISOString() };
+    if (state.config?.subAdminPublishGlobalLocked) {
+      return showToast('🔒 القفل الرئيسي للنشر مفعّل على كل الأدمن الفرعيين — افتحه من «المستخدمين» أولاً', 'warning');
+    }
+    const nextLocked = !ex.subAdminPublishLocked;
+    const updatedEx = { ...ex, subAdminPublishLocked: nextLocked, allowSubAdminPublish: !nextLocked, updatedAt: new Date().toISOString() };
     updateState((prev) => ({
       ...prev,
       exams: prev.exams.map((e) => (e.id === ex.id ? updatedEx : e))
     }), { immediate: true });
     broadcastLiveSignal('content_crud', { action: 'upsert_exam', item: updatedEx });
-    showToast(nextAllow ? 'تم السماح للأدمن الفرعي بنشر/إخفاء هذا الامتحان لحظياً 🔓' : 'تم قفل النشر على الإدارة الرئيسية (KH) فقط 🔒', 'info');
+    showToast(!nextLocked ? '🔓 تم فتح نشر/إخفاء هذا الامتحان للأدمن الفرعيين المصرح لهم لحظياً' : '🔒 تم قفل نشر هذا الامتحان على الإدارة الرئيسية (KH) فقط', 'info');
   };
 
   const togglePublish = (ex) => {
@@ -176,6 +181,9 @@ export default function AdminExamsTab() {
   };
 
   const openScheduleModal = (ex) => {
+    if (!canSubPublishExam(ex)) {
+      return showToast('🔒 غير مسموح لك بجدولة أو نشر هذا الامتحان', 'warning');
+    }
     setSchedExam(ex);
     if (ex.publishAt && ex.publishAt.includes('T')) {
       const [d, t] = ex.publishAt.split('T');
@@ -188,6 +196,10 @@ export default function AdminExamsTab() {
   const saveSchedule = (e) => {
     e.preventDefault();
     if (!schedExam || !schedDate) return;
+    if (!canSubPublishExam(schedExam)) {
+      setSchedExam(null);
+      return showToast('🔒 غير مسموح لك بجدولة أو نشر هذا الامتحان', 'warning');
+    }
     const iso = `${schedDate}T${schedTime || '20:00'}`;
     updateState((prev) => ({
       ...prev,
@@ -269,7 +281,20 @@ export default function AdminExamsTab() {
   };
 
   const duplicateExam = (ex) => {
-    const copy = { ...JSON.parse(JSON.stringify(ex)), id: uid('ex'), title: `${ex.title} (نسخة)`, published: false, publishAt: '', createdAt: new Date().toISOString() };
+    if (!isSuperAdmin && ex.createdBy !== currentUserKey) {
+      return showToast('🔒 لا يمكنك نسخ امتحان غير مملوك لك', 'warning');
+    }
+    const copy = {
+      ...JSON.parse(JSON.stringify(ex)),
+      id: uid('ex'),
+      title: `${ex.title} (نسخة)`,
+      isPrivateMaster: false,
+      published: false,
+      publishAt: '',
+      createdBy: isSuperAdmin ? (ex.createdBy || 'kh') : currentUserKey,
+      createdByName: isSuperAdmin ? (ex.createdByName || 'الإدارة الرئيسية KH') : (currentUser?.fullName || 'أدمن فرعي'),
+      createdAt: new Date().toISOString()
+    };
     updateState((prev) => ({ ...prev, exams: [copy, ...(prev.exams || [])] }), { immediate: true });
     broadcastLiveSignal('content_crud', { action: 'upsert_exam', item: copy });
     showToast('تم نسخ الامتحان كمسودة بنجاح ✓', 'success');
@@ -361,9 +386,9 @@ export default function AdminExamsTab() {
                       <div className="text-[11px] font-bold text-kh-gold font-latin mt-0.5">⏰ موعد النشر: {ex.publishAt.replace('T', ' — ')} • {(ex.questions || []).length} سؤال</div>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      {canPublish && <button type="button" onClick={() => togglePublish(ex)} className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-400 font-black">نشر الآن</button>}
-                      <button type="button" onClick={() => openScheduleModal(ex)} className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 text-kh-gold font-black">تعديل الموعد</button>
-                      <button type="button" onClick={() => updateState((p) => ({ ...p, exams: p.exams.map((x) => (x.id === ex.id ? { ...x, publishAt: '', scheduledNotifSent: false } : x)) }), { immediate: true })} className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 text-rose-400 font-black">إلغاء الجدولة</button>
+                      {canSubPublishExam(ex) && <button type="button" onClick={() => togglePublish(ex)} className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-400 font-black">نشر الآن</button>}
+                      {canSubPublishExam(ex) && <button type="button" onClick={() => openScheduleModal(ex)} className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 text-kh-gold font-black">تعديل الموعد</button>}
+                      {canSubPublishExam(ex) && <button type="button" onClick={() => updateState((p) => ({ ...p, exams: p.exams.map((x) => (x.id === ex.id ? { ...x, publishAt: '', scheduledNotifSent: false } : x)) }), { immediate: true })} className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 text-rose-400 font-black">إلغاء الجدولة</button>}
                     </div>
                   </div>
                 );
@@ -403,9 +428,15 @@ export default function AdminExamsTab() {
                       🔒 خاص بحسابي الشخصي فقط (سري لـ KH)
                     </span>
                   )}
-                  {!isSuperAdmin && ex.createdBy !== currentUserKey && (
-                    <span className={`px-2 py-0.5 rounded-lg text-[10px] font-black ${ex.allowSubAdminPublish ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'}`}>
-                      {ex.allowSubAdminPublish ? '🟢 مسموح لك بالنشر/الإخفاء' : '🔒 محتوى الإدارة — غير مسموح لك بالنشر'}
+                  {!isSuperAdmin && (
+                    <span className={`px-2 py-0.5 rounded-lg text-[10px] font-black ${canSubPublishExam(ex) ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'}`}>
+                      {canSubPublishExam(ex)
+                        ? '🟢 مسموح لك بالنشر/الإخفاء'
+                        : state.config?.subAdminPublishGlobalLocked
+                        ? '🔒 النشر موقوف للكل من الإدارة الرئيسية'
+                        : !currentUser?.permissions?.publish_exams
+                        ? '🔒 صلاحية النشر مقفولة عن حسابك'
+                        : '🔒 هذا الامتحان مقفول على الإدارة فقط'}
                     </span>
                   )}
                 </div>
@@ -424,15 +455,15 @@ export default function AdminExamsTab() {
                   </button>
                 )}
                 {isSuperAdmin && !ex.isPrivateMaster && (
-                  <button type="button" onClick={() => toggleSubAdminAllowExam(ex)} className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black border ${ex.allowSubAdminPublish ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35' : 'bg-slate-200/70 dark:bg-[#192d35] text-slate-400 border-slate-300 dark:border-[#243d46]'}`} title="التحكم في صلاحية نشر الأدمن الفرعي لهذا الامتحان">
-                    {ex.allowSubAdminPublish ? '🔓 نشر الفرعي: مسموح' : '🔒 نشر الفرعي: مقفول'}
+                  <button type="button" onClick={() => toggleSubAdminAllowExam(ex)} className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black border ${!isExamItemLocked(ex) ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35' : 'bg-slate-200/70 dark:bg-[#192d35] text-slate-400 border-slate-300 dark:border-[#243d46]'}`} title="التحكم في صلاحية نشر الأدمن الفرعي لهذا الامتحان">
+                    {state.config?.subAdminPublishGlobalLocked ? '🔒 مقفول (القفل الرئيسي)' : !ex.subAdminPublishLocked ? '🔓 نشر الفرعي: مسموح' : '🔒 نشر الفرعي: مقفول'}
                   </button>
                 )}
-                <button type="button" onClick={() => openScheduleModal(ex)} className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 text-kh-gold text-xs font-black inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5" /><span>جدولة</span></button>
+                {canSubPublishExam(ex) && <button type="button" onClick={() => openScheduleModal(ex)} className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 text-kh-gold text-xs font-black inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5" /><span>جدولة</span></button>}
                 {(isSuperAdmin || ex.createdBy === currentUserKey) && <button type="button" onClick={() => setEditEx({ ...ex })} className="px-2.5 py-1.5 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black inline-flex items-center gap-1"><Pencil className="w-3.5 h-3.5" /><span>تعديل</span></button>}
-                <button type="button" onClick={() => setQsExam(ex)} className="px-2.5 py-1.5 rounded-xl bg-kh-accent/15 text-kh-accent text-xs font-black inline-flex items-center gap-1"><ListChecks className="w-3.5 h-3.5" /><span>الأسئلة ({(ex.questions || []).length})</span></button>
+                {(isSuperAdmin || ex.createdBy === currentUserKey) && <button type="button" onClick={() => setQsExam(ex)} className="px-2.5 py-1.5 rounded-xl bg-kh-accent/15 text-kh-accent text-xs font-black inline-flex items-center gap-1"><ListChecks className="w-3.5 h-3.5" /><span>الأسئلة ({(ex.questions || []).length})</span></button>}
                 <button type="button" onClick={() => setTop10Exam(ex)} className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 text-kh-gold text-xs font-black inline-flex items-center gap-1"><Trophy className="w-3.5 h-3.5" /><span>Top 10</span></button>
-                <button type="button" onClick={() => duplicateExam(ex)} className="p-2 rounded-xl bg-slate-200 dark:bg-[#192d35]" title="نسخ"><Copy className="w-3.5 h-3.5" /></button>
+                {(isSuperAdmin || ex.createdBy === currentUserKey) && <button type="button" onClick={() => duplicateExam(ex)} className="p-2 rounded-xl bg-slate-200 dark:bg-[#192d35]" title="نسخ"><Copy className="w-3.5 h-3.5" /></button>}
                 <button type="button" onClick={() => startExam(ex, 'study', null, true, 'exams')} className="p-2 rounded-xl bg-sky-500/15 text-sky-300" title="معاينة"><Eye className="w-3.5 h-3.5" /></button>
                 <button type="button" style={{ display: (isSuperAdmin || ex.createdBy === currentUserKey) ? undefined : 'none' }} onClick={async () => { broadcastLiveSignal('content_crud', { action: 'del_exam', id: ex.id }); const ok = await updateState((p) => ({ ...p, exams: p.exams.filter((x) => x.id !== ex.id), deletedExamIds: { ...(p.deletedExamIds || {}), [ex.id]: Date.now() } }), { immediate: true }); showToast(ok ? 'تم حذف الامتحان نهائياً وتأكيد المسح من السيرفر ✓' : 'تم الحذف محلياً — تأكد من الإنترنت', ok ? 'info' : 'warning'); }} className="p-2 rounded-xl bg-rose-500/15 text-rose-400" title="حذف"><Trash2 className="w-3.5 h-3.5" /></button>
               </div>

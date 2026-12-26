@@ -131,10 +131,14 @@ export default function AdminUsersTab() {
     updateState((prev) => ({
       ...prev,
       config: { ...prev.config, subAdminPublishGlobalLocked: nextVal },
+      // V5.9: When re-enabling global publish, also clear explicit per-item locks so all items follow permissions seamlessly
+      exams: nextVal ? prev.exams : (prev.exams || []).map((e) => (e.subAdminPublishLocked ? { ...e, subAdminPublishLocked: false, allowSubAdminPublish: true } : e)),
+      lessons: nextVal ? prev.lessons : (prev.lessons || []).map((l) => (l.subAdminPublishLocked ? { ...l, subAdminPublishLocked: false, allowSubAdminPublish: true } : l)),
       auditLogs: [{ id: Date.now(), actor: 'KH', action: nextVal ? 'إيقاف النشر لجميع الأدمن الفرعيين دفعة واحدة' : 'إعادة فتح النشر للأدمن الفرعيين', createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
     }), { immediate: true });
     broadcastLiveSignal('config_patch', { subAdminPublishGlobalLocked: nextVal });
-    showToast(nextVal ? '🔒 تم إيقاف النشر والإخفاء عن جميع الأدمن الفرعيين فوراً' : '🔓 تم إعادة فتح النشر للأدمن الفرعيين حسب صلاحياتهم', 'info');
+    if (!nextVal) broadcastLiveSignal('state_rev', { rev: Date.now() });
+    showToast(nextVal ? '🔒 تم إيقاف النشر والإخفاء عن جميع الأدمن الفرعيين وعلى كل العناصر فوراً ✓' : '🔓 تم إعادة فتح النشر للكل (كل أدمن فرعي ينشر حسب صلاحية حسابه) ✓', nextVal ? 'warning' : 'success');
   };
 
   const toggleMaintenanceLockSubAdmins = () => {

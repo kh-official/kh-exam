@@ -675,17 +675,21 @@ export function AppProvider({ children }) {
       ...prev,
       notifications: [notif, ...(prev.notifications || [])].slice(0, 50)
     }), { immediate: true });
+    // V5.9: Always sync in-app bell instantaneously (0s) for exempt users & admins, even during Maintenance Mode
+    broadcastLiveSignal('notif', notif);
+    pushNotificationToSupabase(notif);
     if (!isBlockedBroadcast) {
-      broadcastLiveSignal('notif', notif);
-      pushNotificationToSupabase(notif);
       triggerClosedAppWebPush({ title: notif.title, body: notif.message, targetUserKey: notif.targetUserKey || '', excludeUserKey: loadSessionUserKey() || '' });
     } else {
-      // During Maintenance Mode, send Web Push ONLY to exempt users & admins (never bother blocked students!)
-      const exemptKeys = new Set(state.config?.maintenanceExemptUsers || []);
+      // During Maintenance Mode, send Web Push ONLY to exempt students & allowed admins (respecting scheduled lockSubAdmins too)
+      const effectiveMaintLockSub = Boolean(state.config?.maintenanceLockSubAdmins) || Boolean(mSched?.lockSubAdmins);
+      const exemptKeys = new Set((state.config?.maintenanceExemptUsers || []).map((k) => String(k).toLowerCase()));
+      const senderKey = String(loadSessionUserKey() || '').toLowerCase();
       Object.values(state.users || {}).forEach((u) => {
         if (!u?.userKey) return;
-        const allowed = u.role === 'super_admin' || (u.role === 'sub_admin' && !state.config?.maintenanceLockSubAdmins) || exemptKeys.has(u.userKey);
-        if (allowed && u.userKey !== loadSessionUserKey()) {
+        const ukLower = String(u.userKey).toLowerCase();
+        const allowed = u.role === 'super_admin' || (u.role === 'sub_admin' && !effectiveMaintLockSub) || exemptKeys.has(ukLower);
+        if (allowed && ukLower !== senderKey) {
           triggerClosedAppWebPush({ title: notif.title, body: notif.message, targetUserKey: u.userKey, excludeUserKey: loadSessionUserKey() || '' });
         }
       });

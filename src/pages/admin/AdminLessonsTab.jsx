@@ -136,9 +136,9 @@ export default function AdminLessonsTab() {
       if (file.size <= 2.5 * 1024 * 1024) {
         setFPdfUrl(dataUrl);
         setFPdfLabel(`✅ ملف مرفوع محلياً: ${file.name} (${Math.round(file.size / 1024)} KB)`);
-        showToast('تم إرفاق الملف بنجاح (لتفعيل الرفع السحابي حتى 15 MB فعّل دالة upload-pdf على Supabase)', 'info');
+        showToast('تم إرفاق الملف بنجاح (الحد السلس للرفع المباشر عبر upload-pdf هو 4 MB)', 'info');
       } else {
-        showToast(`حجم الملف ${(file.size / (1024 * 1024)).toFixed(1)} MB — فعّل دالة upload-pdf على Supabase للرفع المباشر حتى 15 MB أو ارفعه يدوياً في ${targetPath}`, 'warning');
+        showToast(`حجم الملف ${(file.size / (1024 * 1024)).toFixed(1)} MB — الحد السلس للرفع المباشر هو 4 MB؛ ضغّطه أو ارفعه يدوياً في ${targetPath}`, 'warning');
       }
     } finally {
       setUploadingPdf(false);
@@ -181,19 +181,24 @@ export default function AdminLessonsTab() {
     resetForm();
   };
 
-  const canSubPublishLesson = (l) => isSuperAdmin || (!state.config?.subAdminPublishGlobalLocked && (Boolean(l.allowSubAdminPublish) || (l.createdBy === currentUserKey && Boolean(currentUser?.permissions?.publish_exams))));
+  // V5.9 Unified 3-Way Publish Hierarchy: Global Switch -> Per-User Permission -> Per-Item Lock
+  const isLessonItemLocked = (l) => Boolean(state.config?.subAdminPublishGlobalLocked) || Boolean(l.subAdminPublishLocked);
+  const canSubPublishLesson = (l) => isSuperAdmin || (!state.config?.subAdminPublishGlobalLocked && !l.subAdminPublishLocked && Boolean(currentUser?.permissions?.publish_exams));
 
   const toggleSubAdminAllowLesson = (l) => {
     if (!isSuperAdmin) return;
-    const nextAllow = !l.allowSubAdminPublish;
-    const updatedLes = { ...l, allowSubAdminPublish: nextAllow, updatedAt: new Date().toISOString() };
+    if (state.config?.subAdminPublishGlobalLocked) {
+      return showToast('🔒 القفل الرئيسي للنشر مفعّل على كل الأدمن الفرعيين — افتحه من «المستخدمين» أولاً', 'warning');
+    }
+    const nextLocked = !l.subAdminPublishLocked;
+    const updatedLes = { ...l, subAdminPublishLocked: nextLocked, allowSubAdminPublish: !nextLocked, updatedAt: new Date().toISOString() };
     updateState((prev) => ({
       ...prev,
       lessons: prev.lessons.map((x) => (x.id === l.id ? updatedLes : x))
     }), { immediate: true });
     if ((updatedLes.pdfUrl || '').length < 150000) broadcastLiveSignal('content_crud', { action: 'upsert_lesson', item: updatedLes });
     else broadcastLiveSignal('state_rev', { rev: Date.now() });
-    showToast(nextAllow ? 'تم السماح للأدمن الفرعي بنشر/إخفاء هذا الشرح لحظياً 🔓' : 'تم قفل النشر على الإدارة الرئيسية (KH) فقط 🔒', 'info');
+    showToast(!nextLocked ? '🔓 تم فتح نشر/إخفاء هذا الشرح للأدمن الفرعيين المصرح لهم لحظياً' : '🔒 تم قفل نشر هذا الشرح على الإدارة الرئيسية (KH) فقط', 'info');
   };
 
   const togglePublish = (l) => {
@@ -343,9 +348,15 @@ export default function AdminLessonsTab() {
                     <div className="font-black text-sm">{l.title}</div>
                     <div className="text-[11px] font-bold text-slate-400 flex flex-wrap items-center gap-1.5">
                       <span>{l.published ? '👁️ ظاهر للطلاب' : '🔒 مخفي'} • 👤 المالك: {l.createdByName || 'الإدارة الرئيسية KH'} • مرتبط بـ {(l.linkedExamIds || []).length} امتحانات {l.requireGate ? '• 🔐 بوابة إلزامية' : ''}</span>
-                      {!isSuperAdmin && l.createdBy !== currentUserKey && (
-                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${l.allowSubAdminPublish ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'}`}>
-                          {l.allowSubAdminPublish ? '🟢 مسموح لك بالنشر/الإخفاء' : '🔒 محتوى الإدارة — غير مسموح لك بالنشر'}
+                      {!isSuperAdmin && (
+                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${canSubPublishLesson(l) ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'}`}>
+                          {canSubPublishLesson(l)
+                            ? '🟢 مسموح لك بالنشر/الإخفاء'
+                            : state.config?.subAdminPublishGlobalLocked
+                            ? '🔒 النشر موقوف للكل من الإدارة الرئيسية'
+                            : !currentUser?.permissions?.publish_exams
+                            ? '🔒 صلاحية النشر مقفولة عن حسابك'
+                            : '🔒 هذا الشرح مقفول على الإدارة فقط'}
                         </span>
                       )}
                     </div>
@@ -355,8 +366,8 @@ export default function AdminLessonsTab() {
                     {(isSuperAdmin || l.createdBy === currentUserKey) && <button type="button" onClick={() => openEditLesson(l)} className="px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-[#192d35] text-xs font-black inline-flex items-center gap-1"><Pencil className="w-3.5 h-3.5" /><span>تعديل</span></button>}
                     {canSubPublishLesson(l) && <button type="button" onClick={() => togglePublish(l)} className={`px-3 py-1.5 rounded-xl text-xs font-black ${l.published ? 'bg-amber-500/15 text-kh-gold' : 'bg-emerald-500/15 text-emerald-400'}`}>{l.published ? 'إخفاء 🔒' : 'إظهار + إشعار 👁️'}</button>}
                     {isSuperAdmin && (
-                      <button type="button" onClick={() => toggleSubAdminAllowLesson(l)} className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black border ${l.allowSubAdminPublish ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35' : 'bg-slate-200/70 dark:bg-[#192d35] text-slate-400 border-slate-300 dark:border-[#243d46]'}`} title="التحكم في صلاحية نشر الأدمن الفرعي لهذا الشرح">
-                        {l.allowSubAdminPublish ? '🔓 نشر الفرعي: مسموح' : '🔒 نشر الفرعي: مقفول'}
+                      <button type="button" onClick={() => toggleSubAdminAllowLesson(l)} className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black border ${!isLessonItemLocked(l) ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35' : 'bg-slate-200/70 dark:bg-[#192d35] text-slate-400 border-slate-300 dark:border-[#243d46]'}`} title="التحكم في صلاحية نشر الأدمن الفرعي لهذا الشرح">
+                        {state.config?.subAdminPublishGlobalLocked ? '🔒 مقفول (القفل الرئيسي)' : !l.subAdminPublishLocked ? '🔓 نشر الفرعي: مسموح' : '🔒 نشر الفرعي: مقفول'}
                       </button>
                     )}
                     {(isSuperAdmin || l.createdBy === currentUserKey) && <button type="button" onClick={async () => { broadcastLiveSignal('content_crud', { action: 'del_lesson', id: l.id }); const ok = await updateState((p) => ({ ...p, lessons: p.lessons.filter((x) => x.id !== l.id), deletedLessonIds: { ...(p.deletedLessonIds || {}), [l.id]: Date.now() } }), { immediate: true }); showToast(ok ? 'تم حذف الشرح نهائياً وتأكيد المسح من السيرفر ✓' : 'تم الحذف محلياً — تأكد من الإنترنت', ok ? 'info' : 'warning'); }} className="p-2 rounded-xl bg-rose-500/15 text-rose-400"><Trash2 className="w-4 h-4" /></button>}
