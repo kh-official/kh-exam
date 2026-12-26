@@ -1,6 +1,6 @@
 import { broadcastLiveSignal } from '../../services/dataService';
 import React, { useState } from 'react';
-import { Trash2, Eye, Clock, Copy, Pencil, ListChecks, Trophy, Plus } from 'lucide-react';
+import { Trash2, Eye, Clock, Copy, Pencil, ListChecks, Trophy, Plus, Shuffle } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import Modal from '../../components/common/Modal';
 import { isExamLiveBySchedule, maskFirstNameOnly } from '../../utils/formatters';
@@ -35,7 +35,94 @@ export default function AdminExamsTab() {
   // Per-Exam Top 10 Modal
   const [top10Exam, setTop10Exam] = useState(null);
 
-  const termExams = (state.exams || []).filter((e) => e.termId === activeTerm?.id && (!allowedSubIds || allowedSubIds.has(e.subjectId)));
+  // V5.8: Random Student Exam Extractor Modal (Super Admin Only)
+  const [extractSrc, setExtractSrc] = useState(null);
+  const [extractTitle, setExtractTitle] = useState('');
+  const [extractCount, setExtractCount] = useState(20);
+  const [extractDuration, setExtractDuration] = useState(20);
+  const [extractCode, setExtractCode] = useState('');
+  const [extractCategory, setExtractCategory] = useState('chapter');
+  const [extractPublishNow, setExtractPublishNow] = useState(false);
+
+  const openExtractModal = (ex) => {
+    const total = (ex.questions || []).length;
+    if (!total) return showToast('هذا الامتحان لا يحتوي على أسئلة للسحب منها', 'warning');
+    const defCount = Math.min(30, total);
+    setExtractSrc(ex);
+    setExtractTitle('');
+    setExtractCount(defCount);
+    setExtractDuration(Math.max(10, Math.round(defCount * 0.8) || 15));
+    setExtractCode(`EX-${Math.floor(100 + Math.random() * 900)}`);
+    setExtractCategory(ex.category || 'chapter');
+    setExtractPublishNow(false);
+  };
+
+  const handleCreateExtractedExam = (e) => {
+    e.preventDefault();
+    if (!isSuperAdmin || !extractSrc) return;
+    const cleanTitle = extractTitle.trim();
+    if (!cleanTitle) return showToast('اكتب عنوان الامتحان الجديد للطلاب أولاً', 'warning');
+    const dupEx = (state.exams || []).some(
+      (ex) => ex.subjectId === extractSrc.subjectId && (ex.title || '').trim().toLowerCase() === cleanTitle.toLowerCase()
+    );
+    if (dupEx) return showToast('⛔ يوجد امتحان بنفس هذا الاسم في هذه المادة بالفعل — اختر اسماً مختلفاً', 'error');
+
+    const srcQs = extractSrc.questions || [];
+    const reqCount = Math.max(1, Math.min(srcQs.length, Number(extractCount) || 1));
+    // Unbiased Fisher-Yates shuffle on deep-cloned copy
+    const pool = JSON.parse(JSON.stringify(srcQs));
+    for (let i = pool.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = pool[i];
+      pool[i] = pool[j];
+      pool[j] = tmp;
+    }
+    const pickedQs = pool.slice(0, reqCount).map((q, idx) => ({ ...q, id: idx + 1 }));
+    const subObj = state.subjects.find((s) => s.id === extractSrc.subjectId);
+    const newEx = {
+      id: uid('ex'),
+      termId: extractSrc.termId,
+      subjectId: extractSrc.subjectId,
+      code: (extractCode || '').trim() || `EX-${Math.floor(100 + Math.random() * 900)}`,
+      title: cleanTitle,
+      category: extractCategory,
+      examType: extractCategory === 'exam' ? 'final' : 'chapter',
+      chapters: extractCategory === 'exam'
+        ? (subObj?.chapters || []).map((c) => c.id)
+        : (Array.isArray(extractSrc.chapters) && extractSrc.chapters.length ? [...extractSrc.chapters] : ['ch1']),
+      durationMin: Math.max(1, Number(extractDuration) || Math.max(10, Math.round(reqCount * 0.8))),
+      maxAttempts: Number(extractSrc.maxAttempts) || 0,
+      isPrivateMaster: false,
+      allowSubAdminPublish: false,
+      published: Boolean(extractPublishNow),
+      publishAt: '',
+      scheduledNotifSent: false,
+      pendingApproval: false,
+      createdBy: 'kh',
+      createdByName: 'الإدارة الرئيسية KH',
+      sourceExamId: extractSrc.id,
+      questions: pickedQs,
+      createdAt: new Date().toISOString()
+    };
+    updateState((prev) => ({ ...prev, exams: [newEx, ...(prev.exams || [])] }), { immediate: true });
+    broadcastLiveSignal('content_crud', { action: 'upsert_exam', item: newEx });
+    if (extractPublishNow) {
+      addNotification({
+        title: `📝 امتحان جديد — ${subObj?.name || ''}`,
+        message: `تم نشر «${newEx.title}» (${pickedQs.length} سؤال) — اضغط للبدء الآن!`,
+        examId: newEx.id
+      });
+    }
+    setExtractSrc(null);
+    showToast(
+      extractPublishNow
+        ? `🚀 تم إنشاء ونشر «${cleanTitle}» (${pickedQs.length} سؤال عشوائي) للطلاب وإرسال الإشعار ✓`
+        : `📝 تم إنشاء «${cleanTitle}» (${pickedQs.length} سؤال عشوائي) وحفظه كمسودة مخفية ✓`,
+      'success'
+    );
+  };
+
+  const termExams = (state.exams || []).filter((e) => e.termId === activeTerm?.id && (isSuperAdmin || !e.isPrivateMaster) && (!allowedSubIds || allowedSubIds.has(e.subjectId)));
   const scheduledExams = termExams.filter((e) => !e.published && e.publishAt).sort((a, b) => (a.publishAt || '').localeCompare(b.publishAt || ''));
 
   const hideAllTermContent = async () => {
@@ -49,7 +136,7 @@ export default function AdminExamsTab() {
     showToast('🔒 تم إخفاء جميع شروحات وامتحانات الترم عن الطلاب (محفوظة بالكامل عندك في الإدارة) ✓', 'success');
   };
 
-  const canSubPublishExam = (ex) => isSuperAdmin || Boolean(ex.allowSubAdminPublish) || (ex.createdBy === currentUserKey && Boolean(currentUser?.permissions?.publish_exams));
+  const canSubPublishExam = (ex) => isSuperAdmin || (!state.config?.subAdminPublishGlobalLocked && (Boolean(ex.allowSubAdminPublish) || (ex.createdBy === currentUserKey && Boolean(currentUser?.permissions?.publish_exams))));
 
   const toggleSubAdminAllowExam = (ex) => {
     if (!isSuperAdmin) return;
@@ -76,11 +163,15 @@ export default function AdminExamsTab() {
     broadcastLiveSignal('content_vis', { kind: 'exam', id: ex.id, published: nextPub });
     if (!nextPub) broadcastLiveSignal('state_rev', { rev: Date.now() });
     if (nextPub) {
-      const subName = state.subjects.find((s) => s.id === ex.subjectId)?.name || '';
-      addNotification({ title: `📝 امتحان جديد — ${subName}`, message: `تم نشر «${ex.title}» — اضغط للبدء الآن!`, examId: ex.id });
-      showToast('تم نشر الامتحان وإرسال إشعار للطلاب ✓', 'success');
+      if (ex.isPrivateMaster) {
+        showToast('🔒 تم نشر الامتحان الخاص لحساب المذاكرة الشخصي لـ KH فقط (بدون إشعار للطلاب) ✓', 'success');
+      } else {
+        const subName = state.subjects.find((s) => s.id === ex.subjectId)?.name || '';
+        addNotification({ title: `📝 امتحان جديد — ${subName}`, message: `تم نشر «${ex.title}» — اضغط للبدء الآن!`, examId: ex.id });
+        showToast('تم نشر الامتحان وإرسال إشعار للطلاب ✓', 'success');
+      }
     } else {
-      showToast('تم إخفاء الامتحان وإزالة إشعاره عن الطلاب 🔒', 'info');
+      showToast(ex.isPrivateMaster ? 'تم إخفاء الامتحان الخاص عن حساب المذاكرة الشخصي 🔒' : 'تم إخفاء الامتحان وإزالة إشعاره عن الطلاب 🔒', 'info');
     }
   };
 
@@ -111,11 +202,29 @@ export default function AdminExamsTab() {
     if (!editEx) return;
     const dupEx = (state.exams || []).some((ex) => ex.subjectId === editEx.subjectId && (ex.title || '').trim().toLowerCase() === (editEx.title || '').trim().toLowerCase() && ex.id !== editEx.id);
     if (dupEx) return showToast('⛔ يوجد امتحان بنفس هذا الاسم في هذه المادة بالفعل — اختر اسماً مختلفاً', 'error');
+    const nextPriv = isSuperAdmin ? Boolean(editEx.isPrivateMaster) : Boolean(editEx.isPrivateMaster);
+    const effOwner = nextPriv ? 'kh' : (editEx.createdBy || 'kh');
+    const ownerRec = effOwner ? state.users?.[effOwner] : null;
+    const ownerName = nextPriv ? 'الإدارة الرئيسية KH' : (ownerRec?.fullName || (effOwner === 'kh' ? 'الإدارة الرئيسية KH' : editEx.createdByName || effOwner));
+    const patchedFields = {
+      title: editEx.title,
+      code: editEx.code,
+      durationMin: Number(editEx.durationMin) || 20,
+      maxAttempts: Number(editEx.maxAttempts) || 0,
+      category: editEx.category,
+      ...(isSuperAdmin ? {
+        isPrivateMaster: nextPriv,
+        allowSubAdminPublish: nextPriv ? false : Boolean(editEx.allowSubAdminPublish),
+        createdBy: effOwner,
+        createdByName: ownerName
+      } : {})
+    };
     updateState((prev) => ({
       ...prev,
-      exams: prev.exams.map((ex) => (ex.id === editEx.id ? { ...ex, title: editEx.title, code: editEx.code, durationMin: Number(editEx.durationMin) || 20, maxAttempts: Number(editEx.maxAttempts) || 0, category: editEx.category } : ex))
+      exams: prev.exams.map((ex) => (ex.id === editEx.id ? { ...ex, ...patchedFields } : ex)),
+      notifications: nextPriv ? (prev.notifications || []).filter((n) => n.examId !== editEx.id) : prev.notifications
     }), { immediate: true });
-    const patchedEx = { ...editEx, durationMin: Number(editEx.durationMin) || 20, maxAttempts: Number(editEx.maxAttempts) || 0 };
+    const patchedEx = { ...editEx, ...patchedFields };
     broadcastLiveSignal('content_crud', { action: 'upsert_exam', item: patchedEx });
     setEditEx(null);
     showToast('تم حفظ تعديلات الامتحان ومزامنتها لحظياً ✓', 'success');
@@ -289,6 +398,11 @@ export default function AdminExamsTab() {
                     {ex.published ? '✓ منشور' : ex.publishAt ? `⏰ مجدول: ${ex.publishAt.replace('T', ' ')}` : '● مخفي'}
                   </span>
                   <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-[#0d181c] text-[10px] font-black">{ex.category === 'exam' ? '🏆 شامل/فاينل' : '📝 فصل'}</span>
+                  {ex.isPrivateMaster && (
+                    <span className="px-2 py-0.5 rounded-lg bg-violet-500/20 text-violet-300 border border-violet-500/40 text-[10px] font-black">
+                      🔒 خاص بحسابي الشخصي فقط (سري لـ KH)
+                    </span>
+                  )}
                   {!isSuperAdmin && ex.createdBy !== currentUserKey && (
                     <span className={`px-2 py-0.5 rounded-lg text-[10px] font-black ${ex.allowSubAdminPublish ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'}`}>
                       {ex.allowSubAdminPublish ? '🟢 مسموح لك بالنشر/الإخفاء' : '🔒 محتوى الإدارة — غير مسموح لك بالنشر'}
@@ -300,11 +414,16 @@ export default function AdminExamsTab() {
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 {canSubPublishExam(ex) && (
-                  <button type="button" onClick={() => togglePublish(ex)} className={`px-3 py-1.5 rounded-xl text-xs font-black ${ex.published ? 'bg-slate-200 dark:bg-[#192d35]' : 'bg-kh-accent text-[#0c171b]'}`}>
-                    {ex.published ? 'إخفاء' : 'نشر + إشعار'}
+                  <button type="button" onClick={() => togglePublish(ex)} className={`px-3 py-1.5 rounded-xl text-xs font-black ${ex.published ? 'bg-slate-200 dark:bg-[#192d35]' : ex.isPrivateMaster ? 'bg-violet-500 text-white' : 'bg-kh-accent text-[#0c171b]'}`}>
+                    {ex.published ? 'إخفاء' : ex.isPrivateMaster ? 'نشر لحسابي فقط 🔒' : 'نشر + إشعار'}
                   </button>
                 )}
-                {isSuperAdmin && (
+                {isSuperAdmin && (ex.questions || []).length > 0 && (
+                  <button type="button" onClick={() => openExtractModal(ex)} className="px-2.5 py-1.5 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 text-violet-300 border border-violet-500/40 text-xs font-black inline-flex items-center gap-1" title="استخراج امتحان مستقل للطلاب بعدد أسئلة عشوائية من هذا الامتحان">
+                    <Shuffle className="w-3.5 h-3.5" /><span>سحب للطلاب</span>
+                  </button>
+                )}
+                {isSuperAdmin && !ex.isPrivateMaster && (
                   <button type="button" onClick={() => toggleSubAdminAllowExam(ex)} className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black border ${ex.allowSubAdminPublish ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35' : 'bg-slate-200/70 dark:bg-[#192d35] text-slate-400 border-slate-300 dark:border-[#243d46]'}`} title="التحكم في صلاحية نشر الأدمن الفرعي لهذا الامتحان">
                     {ex.allowSubAdminPublish ? '🔓 نشر الفرعي: مسموح' : '🔒 نشر الفرعي: مقفول'}
                   </button>
@@ -346,6 +465,35 @@ export default function AdminExamsTab() {
               <div><label className="block font-black mb-1">المدة (دقيقة)</label><input type="number" min="1" value={editEx.durationMin} onChange={(e) => setEditEx({ ...editEx, durationMin: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" /></div>
               <div><label className="block font-black mb-1">التصنيف</label><select value={editEx.category} onChange={(e) => setEditEx({ ...editEx, category: e.target.value })} className="w-full px-2 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold"><option value="chapter">فصل</option><option value="exam">شامل/فاينل</option></select></div>
             </div>
+            {isSuperAdmin && (
+              <div className="space-y-3">
+                <div>
+                  <label className="block font-black text-violet-300 mb-1">🔐 نطاق الظهور (عام للطلاب أم خاص بحسابي الشخصي فقط)</label>
+                  <select
+                    value={editEx.isPrivateMaster ? 'private' : 'public'}
+                    onChange={(e) => {
+                      const priv = e.target.value === 'private';
+                      setEditEx({ ...editEx, isPrivateMaster: priv, ...(priv ? { createdBy: 'kh' } : {}) });
+                    }}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-violet-500/40 font-bold"
+                  >
+                    <option value="public">🌍 عام للطلاب (الافتراضي — يظهر للطلاب عند النشر)</option>
+                    <option value="private">🔒 خاص بحسابي الشخصي فقط (سري لـ KH — مخفي عن كل الطلاب والفرعيين)</option>
+                  </select>
+                </div>
+                {!editEx.isPrivateMaster && (
+                  <div>
+                    <label className="block font-black text-kh-gold mb-1">👤 تعيين المالك (الأدمن المسؤول عن هذا الامتحان)</label>
+                    <select value={editEx.createdBy || 'kh'} onChange={(e) => setEditEx({ ...editEx, createdBy: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/40 font-bold">
+                      <option value="kh">👑 الإدارة الرئيسية (KH)</option>
+                      {Object.values(state.users || {}).filter((u) => u.role === 'sub_admin').map((sa) => (
+                        <option key={sa.userKey} value={sa.userKey}>🛡️ {sa.fullName} (@{sa.username})</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
             <button type="submit" className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] font-black">حفظ التعديلات ✓</button>
           </form>
         )}
@@ -389,6 +537,97 @@ export default function AdminExamsTab() {
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Modal 5: V5.8 Random Student Exam Extractor */}
+      <Modal open={Boolean(extractSrc)} onClose={() => setExtractSrc(null)} title="🎲 سحب امتحان عشوائي للطلاب">
+        {extractSrc && (() => {
+          const maxQ = (extractSrc.questions || []).length;
+          const presets = [15, 20, 30, 40, 50].filter((n) => n < maxQ);
+          return (
+            <form onSubmit={handleCreateExtractedExam} className="space-y-3.5 text-xs">
+              <div className="p-3 rounded-xl bg-violet-500/10 border border-violet-500/35 text-violet-200 font-bold">
+                المصدر: <strong>{extractSrc.title}</strong> ({maxQ} سؤال متاح) — سيتم سحب أسئلة عشوائية بدون تكرار وإنشاء امتحان مستقل للطلاب بينما يظل هذا الامتحان الأصلي كما هو.
+              </div>
+              <div>
+                <label className="block font-black mb-1">عنوان الامتحان الجديد للطلاب (بدون كلمة نسخة)</label>
+                <input
+                  value={extractTitle}
+                  onChange={(e) => setExtractTitle(e.target.value)}
+                  required
+                  placeholder="مثلاً: كويز الفصل الأول — تدريب 1"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-black mb-1">عدد الأسئلة العشوائية (من 1 إلى {maxQ})</label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    min="1"
+                    max={maxQ}
+                    value={extractCount}
+                    onChange={(e) => {
+                      const v = Math.max(1, Math.min(maxQ, Number(e.target.value) || 1));
+                      setExtractCount(v);
+                      setExtractDuration(Math.max(10, Math.round(v * 0.8) || 15));
+                    }}
+                    className="w-24 px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-violet-500/40 font-latin font-black text-center"
+                  />
+                  {presets.map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => { setExtractCount(n); setExtractDuration(Math.max(10, Math.round(n * 0.8))); }}
+                      className={`px-2.5 py-1.5 rounded-lg font-latin font-black border ${Number(extractCount) === n ? 'bg-violet-500 text-white border-violet-400' : 'bg-slate-100 dark:bg-[#0d181c] border-slate-200 dark:border-[#243d46] text-slate-300'}`}
+                    >
+                      {n} سؤال
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block font-black mb-1">الكود</label>
+                  <input value={extractCode} onChange={(e) => setExtractCode(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-latin font-bold" />
+                </div>
+                <div>
+                  <label className="block font-black mb-1">المدة (دقيقة)</label>
+                  <input type="number" min="1" value={extractDuration} onChange={(e) => setExtractDuration(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" />
+                </div>
+                <div>
+                  <label className="block font-black mb-1">التصنيف</label>
+                  <select value={extractCategory} onChange={(e) => setExtractCategory(e.target.value)} className="w-full px-2 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold">
+                    <option value="chapter">فصل</option>
+                    <option value="exam">شامل/فاينل</option>
+                  </select>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <label className="block font-black">حالة النشر عند الإنشاء</label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExtractPublishNow(false)}
+                    className={`p-2.5 rounded-xl border font-black text-right transition ${!extractPublishNow ? 'bg-amber-500/20 text-kh-gold border-amber-500/50' : 'bg-slate-100 dark:bg-[#0d181c] text-slate-400 border-slate-200 dark:border-[#243d46]'}`}
+                  >
+                    📝 حفظ كمسودة (مخفي حتى أنشره بنفسي)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExtractPublishNow(true)}
+                    className={`p-2.5 rounded-xl border font-black text-right transition ${extractPublishNow ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/50' : 'bg-slate-100 dark:bg-[#0d181c] text-slate-400 border-slate-200 dark:border-[#243d46]'}`}
+                  >
+                    🚀 نشر فوري للطلاب + إشعار
+                  </button>
+                </div>
+              </div>
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] font-black">
+                {extractPublishNow ? `إنشاء ونشر الامتحان (${extractCount} سؤال عشوائي) 🚀` : `إنشاء الامتحان كمسودة (${extractCount} سؤال عشوائي) ✓`}
+              </button>
+            </form>
+          );
+        })()}
       </Modal>
 
       {/* Modal 4: Per-Exam Top 10 (First Attempt Only) */}

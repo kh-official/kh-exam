@@ -22,10 +22,11 @@ export default function LeaderboardPage() {
     return computeFirstAttemptLeaderboard({
       attempts: state.attempts,
       users: state.users,
+      exams: state.exams,
       activeTermSubjectIds,
       subjectId: subFilter
     });
-  }, [state.attempts, state.users, activeTermSubjectIds, subFilter]);
+  }, [state.attempts, state.users, state.exams, activeTermSubjectIds, subFilter]);
 
   const selSub = activeTermSubjects.find((s) => s.id === subFilter);
   const top1 = rows[0] || null;
@@ -106,7 +107,7 @@ export default function LeaderboardPage() {
           </button>
         </div>
         {showSimExams && (() => {
-          const availExams = (state.exams || []).filter((ex) => ex.termId === activeTerm?.id && isExamVisibleToStudent(ex));
+          const availExams = (state.exams || []).filter((ex) => ex.termId === activeTerm?.id && !ex.isPrivateMaster && isExamVisibleToStudent(ex));
           const lessonChapByExam = {};
           (state.lessons || []).forEach((l) => {
             (l.linkedExamIds || []).forEach((eid) => { if (l.chapterId && !lessonChapByExam[eid]) lessonChapByExam[eid] = l.chapterId; });

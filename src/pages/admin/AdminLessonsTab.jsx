@@ -26,6 +26,7 @@ export default function AdminLessonsTab() {
   const [fRequireGate, setFRequireGate] = useState(false);
   const [showAllSubExams, setShowAllSubExams] = useState(false);
   const [fPublished, setFPublished] = useState(true);
+  const [fOwnerKey, setFOwnerKey] = useState('kh');
 
   const [ghOpen, setGhOpen] = useState(false);
   const [ghPath, setGhPath] = useState('public/pdfs');
@@ -39,6 +40,7 @@ export default function AdminLessonsTab() {
     setFSub(l.subjectId);
     setFChap(l.chapterId || '');
     setFTitle(l.title || '');
+    setFOwnerKey(l.createdBy || 'kh');
     setFPdfUrl(l.pdfUrl || '');
     setFPdfLabel(l.pdfUrl?.startsWith('data:') ? '✅ ملف PDF مرفوع محفوظ حالياً' : '');
     setFText(l.contentText || '');
@@ -49,7 +51,7 @@ export default function AdminLessonsTab() {
   };
 
   const resetForm = () => {
-    setEditingId(null); setFTitle(''); setFPdfUrl(''); setFPdfLabel(''); setFText(''); setFLinkedIds([]); setFRequireGate(false); setShowAdd(false);
+    setEditingId(null); setFTitle(''); setFOwnerKey('kh'); setFPdfUrl(''); setFPdfLabel(''); setFText(''); setFLinkedIds([]); setFRequireGate(false); setShowAdd(false);
   };
 
   const browseGithubPdfs = async (path = 'public/pdfs') => {
@@ -155,7 +157,7 @@ export default function AdminLessonsTab() {
         ...prev,
         lessons: prev.lessons.map((l) => l.id === editingId ? {
           ...l, subjectId: fSub, chapterId: fChap, title: fTitle.trim(), pdfUrl: fPdfUrl.trim(),
-          contentText: fText.trim(), linkedExamIds: fLinkedIds, requireGate: fRequireGate && fLinkedIds.length > 0, published: fPublished, updatedAt: new Date().toISOString()
+          contentText: fText.trim(), linkedExamIds: fLinkedIds, requireGate: fRequireGate && fLinkedIds.length > 0, published: fPublished, ...(isSuperAdmin ? { createdBy: fOwnerKey || 'kh', createdByName: state.users?.[fOwnerKey]?.fullName || 'الإدارة الرئيسية KH' } : {}), updatedAt: new Date().toISOString()
         } : l)
       }), { immediate: true });
       const updatedLes = { ...(state.lessons.find((x) => x.id === editingId) || {}), subjectId: fSub, chapterId: fChap, title: fTitle.trim(), pdfUrl: fPdfUrl.trim(), contentText: fText.trim(), linkedExamIds: fLinkedIds, requireGate: fRequireGate && fLinkedIds.length > 0, published: fPublished, updatedAt: new Date().toISOString() };
@@ -166,7 +168,7 @@ export default function AdminLessonsTab() {
         id: uid('les'), termId: activeTerm.id, subjectId: fSub, chapterId: fChap,
         title: fTitle.trim(), pdfUrl: fPdfUrl.trim(), contentText: fText.trim(),
         linkedExamIds: fLinkedIds, requireGate: fRequireGate && fLinkedIds.length > 0,
-        published: isSuperAdmin ? fPublished : false, createdBy: currentUserKey || 'kh', createdByName: currentUser?.fullName || 'الإدارة الرئيسية KH', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+        published: isSuperAdmin ? fPublished : false, createdBy: isSuperAdmin ? (fOwnerKey || 'kh') : (currentUserKey || 'kh'), createdByName: isSuperAdmin ? (state.users?.[fOwnerKey]?.fullName || 'الإدارة الرئيسية KH') : (currentUser?.fullName || 'أدمن فرعي'), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
       };
       updateState((prev) => ({ ...prev, lessons: [newLes, ...(prev.lessons || [])] }), { immediate: true });
       if ((newLes.pdfUrl || '').length < 150000) broadcastLiveSignal('content_crud', { action: 'upsert_lesson', item: newLes });
@@ -179,7 +181,7 @@ export default function AdminLessonsTab() {
     resetForm();
   };
 
-  const canSubPublishLesson = (l) => isSuperAdmin || Boolean(l.allowSubAdminPublish) || (l.createdBy === currentUserKey && Boolean(currentUser?.permissions?.publish_exams));
+  const canSubPublishLesson = (l) => isSuperAdmin || (!state.config?.subAdminPublishGlobalLocked && (Boolean(l.allowSubAdminPublish) || (l.createdBy === currentUserKey && Boolean(currentUser?.permissions?.publish_exams))));
 
   const toggleSubAdminAllowLesson = (l) => {
     if (!isSuperAdmin) return;
@@ -217,7 +219,7 @@ export default function AdminLessonsTab() {
 
   const formSubObj = scopedSubjects.find((s) => s.id === fSub);
   const allSubExams = (state.exams || []).filter(
-    (e) => e.subjectId === fSub && e.category !== 'exam' && Array.isArray(e.chapters) && e.chapters.length === 1
+    (e) => e.subjectId === fSub && !e.isPrivateMaster && e.category !== 'exam' && Array.isArray(e.chapters) && e.chapters.length === 1
   );
   const cascadedExams = !fChap ? allSubExams : allSubExams.filter((e) => e.chapters[0] === fChap);
 
@@ -281,7 +283,18 @@ export default function AdminLessonsTab() {
             <input type="checkbox" checked={fRequireGate} onChange={(e) => setFRequireGate(e.target.checked)} />
             <span>🔐 بوابة دراسة إلزامية (Study Gate): لا يُفتح الامتحان المرتبط إلا بعد إتمام الطالب قراءة هذا الشرح</span>
           </label>
-          {isSuperAdmin ? (
+          {isSuperAdmin && (
+            <div>
+              <label className="block text-[11px] font-black text-kh-gold mb-1">👤 تعيين المالك (الأدمن المسؤول عن هذا الشرح)</label>
+              <select value={fOwnerKey} onChange={(e) => setFOwnerKey(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/40 text-xs font-bold">
+                <option value="kh">👑 الإدارة الرئيسية (KH)</option>
+                {Object.values(state.users || {}).filter((u) => u.role === 'sub_admin').map((sa) => (
+                  <option key={sa.userKey} value={sa.userKey}>🛡️ {sa.fullName} (@{sa.username})</option>
+                ))}
+              </select>
+            </div>
+          )}
+                    {isSuperAdmin ? (
             <label className="flex items-center gap-2 text-xs font-extrabold cursor-pointer">
               <input type="checkbox" checked={fPublished} onChange={(e) => setFPublished(e.target.checked)} />
               <span>نشر للطلاب فوراً + إرسال إشعار تلقائي</span>

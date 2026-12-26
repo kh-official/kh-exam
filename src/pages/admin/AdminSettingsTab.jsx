@@ -30,6 +30,33 @@ export default function AdminSettingsTab() {
   const [urgentBanner, setUrgentBanner] = useState(state.config?.urgentBanner || '');
   const [waGroup, setWaGroup] = useState(state.config?.whatsappGroupUrl || '');
   const [waAdmin, setWaAdmin] = useState(state.config?.whatsappAdminUrl || '');
+  const [khStudyKey, setKhStudyKey] = useState(state.config?.khPersonalStudyUserKey || '');
+  const [khStudySearch, setKhStudySearch] = useState('');
+
+  const studentAccounts = Object.values(state.users || {})
+    .filter((u) => u && u.role === 'student')
+    .sort((a, b) => (a.fullName || '').localeCompare(b.fullName || '', 'ar'));
+
+  const filteredStudyStudents = studentAccounts.filter((u) => {
+    const q = khStudySearch.trim().toLowerCase();
+    if (!q) return true;
+    return (u.fullName || '').toLowerCase().includes(q)
+      || (u.username || '').toLowerCase().includes(q)
+      || (u.studentId || '').toLowerCase().includes(q);
+  });
+
+  const saveKhStudyAccount = () => {
+    if (!isSuperAdmin) return;
+    const cleanKey = khStudyKey || '';
+    const linkedStudent = cleanKey ? state.users?.[cleanKey] : null;
+    updateState((prev) => ({
+      ...prev,
+      config: { ...prev.config, khPersonalStudyUserKey: cleanKey },
+      auditLogs: [{ id: Date.now(), actor: 'KH', action: linkedStudent ? `ربط حساب المذاكرة الشخصي: ${linkedStudent.fullName}` : 'إلغاء ربط حساب المذاكرة الشخصي', createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
+    }), { immediate: true });
+    broadcastLiveSignal('config_patch', { khPersonalStudyUserKey: cleanKey });
+    showToast(linkedStudent ? `تم ربط حساب المذاكرة الشخصي لـ KH بحساب «${linkedStudent.fullName}» ✓` : 'تم إلغاء ربط حساب المذاكرة الشخصي ✓', 'success');
+  };
 
   const saveSettings = (e) => {
     e.preventDefault();
@@ -145,6 +172,52 @@ export default function AdminSettingsTab() {
 
   return (
     <div className="space-y-6">
+      {/* V5.8: KH Personal Study Student Account Link (Super Admin Only) */}
+      {isSuperAdmin && (
+        <div className="glass-card rounded-3xl p-5 border border-violet-500/40 bg-violet-500/5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-black text-base text-violet-300">🔒 حساب المذاكرة الشخصي لـ KH (للامتحانات الخاصة السرية)</h2>
+              <p className="text-[11px] font-bold text-slate-400 mt-0.5">
+                أي امتحان تعلّمه كـ <strong>«خاص بحسابي الشخصي فقط»</strong> وتنشره هيظهر للحساب ده بس (ومخفي تماماً عن باقي الطلاب والأدمن الفرعيين، ولا يُحتسب في نقاط المراكز).
+              </p>
+            </div>
+            {state.config?.khPersonalStudyUserKey && state.users?.[state.config.khPersonalStudyUserKey] ? (
+              <span className="px-3 py-1 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/35 text-xs font-black">
+                ✓ مربوط بحساب: {state.users[state.config.khPersonalStudyUserKey].fullName}
+              </span>
+            ) : (
+              <span className="px-3 py-1 rounded-xl bg-amber-500/15 text-kh-gold border border-amber-500/35 text-xs font-black">
+                ● غير مربوط بعد
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <input
+              value={khStudySearch}
+              onChange={(e) => setKhStudySearch(e.target.value)}
+              placeholder="🔍 ابحث بالاسم أو اليوزر أو الكود..."
+              className="px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold"
+            />
+            <select
+              value={khStudyKey}
+              onChange={(e) => setKhStudyKey(e.target.value)}
+              className="sm:col-span-2 px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-violet-500/40 text-xs font-bold"
+            >
+              <option value="">— بدون ربط (إلغاء الربط) —</option>
+              {filteredStudyStudents.map((u) => (
+                <option key={u.userKey} value={u.userKey}>
+                  👤 {u.fullName} (@{u.username}{u.studentId ? ` — ${u.studentId}` : ''})
+                </option>
+              ))}
+            </select>
+          </div>
+          <button type="button" onClick={saveKhStudyAccount} className="px-5 py-2 rounded-xl bg-violet-500 hover:bg-violet-600 text-white text-xs font-black transition">
+            حفظ حساب المذاكرة الشخصي ✓
+          </button>
+        </div>
+      )}
+
       {/* Platform Identity, Texts, WhatsApp & Urgent Banner */}
       <form onSubmit={saveSettings} className="glass-card rounded-3xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">

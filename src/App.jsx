@@ -135,10 +135,8 @@ export default function App() {
     ? Math.max(1, Math.ceil((schedStartMs - maintTick) / 60000))
     : 0;
   const effectiveMaintOn = Boolean(state.config?.maintenanceMode) || isSchedMaintActive;
-  const effectiveMaintLockSub = state.config?.maintenanceMode
-    ? Boolean(state.config?.maintenanceLockSubAdmins)
-    : Boolean(maintSched?.lockSubAdmins);
-  const isExemptFromMaint = Boolean(currentUser?.userKey && Array.isArray(state.config?.maintenanceExemptUsers) && state.config.maintenanceExemptUsers.includes(String(currentUser.userKey).toLowerCase()));
+  const effectiveMaintLockSub = Boolean(state.config?.maintenanceLockSubAdmins) || Boolean(maintSched?.lockSubAdmins);
+  const isExemptFromMaint = Boolean(currentUser?.role === 'student' && currentUser?.userKey && Array.isArray(state.config?.maintenanceExemptUsers) && state.config.maintenanceExemptUsers.includes(String(currentUser.userKey).toLowerCase()));
   const blockedByMaint = effectiveMaintOn && !isExemptFromMaint && (!isAdmin || (effectiveMaintLockSub && !isSuperAdmin));
 
   return (

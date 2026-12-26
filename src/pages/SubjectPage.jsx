@@ -136,7 +136,7 @@ export default function SubjectPage() {
             {filteredLessons.map((l) => {
               const done = isLessonCompleted(l.id);
               const chObj = chapters.find((c) => c.id === l.chapterId);
-              const linkedExams = (l.linkedExamIds || []).map((id) => state.exams.find((e) => e.id === id && (isExamVisibleToStudent(e) || done))).filter(Boolean);
+              const linkedExams = (l.linkedExamIds || []).map((id) => state.exams.find((e) => e.id === id && (isExamVisibleToStudent(e) || (!e.isPrivateMaster && done)))).filter(Boolean);
               return (
                 <div key={l.id} className={`glass-card rounded-2xl p-5 flex flex-col justify-between gap-3 border ${done ? 'border-emerald-500/45' : 'border-emerald-400/20'}`}>
                   <div className="space-y-1.5">

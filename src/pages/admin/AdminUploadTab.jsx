@@ -25,6 +25,8 @@ export default function AdminUploadTab() {
   const [chapId, setChapId] = useState('ch1');
   const [durationMin, setDurationMin] = useState('');
   const [maxAttempts, setMaxAttempts] = useState(0);
+  const [ownerKey, setOwnerKey] = useState('kh');
+  const [isPrivateMaster, setIsPrivateMaster] = useState(false);
   const [publishNow, setPublishNow] = useState(false);
   const [pubDate, setPubDate] = useState('');
   const [pubTime, setPubTime] = useState('20:00');
@@ -49,7 +51,7 @@ export default function AdminUploadTab() {
   const isTitleDuplicate = title.trim().length > 0 && (state.exams || []).some(
     (ex) => ex.subjectId === subId && (ex.title || '').trim().toLowerCase() === title.trim().toLowerCase()
   );
-  const subExamsForMerge = (state.exams || []).filter((e) => e.subjectId === subId && (e.questions || []).length > 0);
+  const subExamsForMerge = (state.exams || []).filter((e) => e.subjectId === subId && (isSuperAdmin || !e.isPrivateMaster) && (e.questions || []).length > 0);
 
   const handleJsonFilePick = (e) => {
     const file = e.target.files?.[0];
@@ -105,6 +107,9 @@ export default function AdminUploadTab() {
         ? Number(durationMin)
         : Math.max(10, Math.round(normQs.length * 0.8) || 15);
 
+      const privFlag = isSuperAdmin && Boolean(isPrivateMaster);
+      const effectiveOwnerKey = privFlag ? 'kh' : (isSuperAdmin ? (ownerKey || 'kh') : (currentUserKey || 'kh'));
+      const effectiveOwnerName = privFlag ? 'الإدارة الرئيسية KH' : (isSuperAdmin ? (state.users?.[ownerKey]?.fullName || 'الإدارة الرئيسية KH') : (currentUser?.fullName || 'أدمن فرعي'));
       const newEx = {
         id: uid('ex'), termId: activeTerm.id, subjectId: subId,
         code: `EX-${Math.floor(100 + Math.random() * 900)}`,
@@ -113,23 +118,30 @@ export default function AdminUploadTab() {
         chapters: category === 'exam' ? (subObj?.chapters || []).map((c) => c.id) : [chapId],
         durationMin: computedDuration,
         maxAttempts: Number(maxAttempts) || 0,
+        isPrivateMaster: privFlag,
+        allowSubAdminPublish: false,
         published: isSuperAdmin ? publishNow : false,
         publishAt: isSuperAdmin ? buildPublishAt() : '',
         scheduledNotifSent: false,
         pendingApproval: false,
-        createdBy: currentUserKey || 'kh',
-        createdByName: currentUser?.fullName || 'الإدارة الرئيسية KH',
+        createdBy: effectiveOwnerKey,
+        createdByName: effectiveOwnerName,
         questions: normQs,
         createdAt: new Date().toISOString()
       };
       updateState((prev) => ({ ...prev, exams: [newEx, ...(prev.exams || [])] }), { immediate: true });
       broadcastLiveSignal('content_crud', { action: 'upsert_exam', item: newEx });
-      if (isSuperAdmin && publishNow) {
+      if (isSuperAdmin && publishNow && !privFlag) {
         addNotification({ title: `📝 امتحان جديد — ${subObj?.name || ''}`, message: `تم نشر «${newEx.title}» (${normQs.length} سؤال) — اضغط للبدء!`, examId: newEx.id });
       }
       setTitle(''); setJsonText(''); setFileName(''); setPubDate(''); setDurationMin('');
       setMergeCounts({}); setHtmlExtracted([]); setManualQs([]);
-      showToast(`تم حفظ الامتحان «${finalTitle}» (${normQs.length} سؤال) ومزامنته سحابياً ✓`, 'success');
+      showToast(
+        privFlag
+          ? `🔒 تم حفظ الامتحان الخاص السري «${finalTitle}» (${normQs.length} سؤال) لـ KH فقط بدون إشعار للطلاب ✓`
+          : `تم حفظ الامتحان «${finalTitle}» (${normQs.length} سؤال) ومزامنته سحابياً ✓`,
+        'success'
+      );
     } finally {
       setSaving(false);
     }
@@ -240,11 +252,39 @@ export default function AdminUploadTab() {
           <label className="block text-[10px] font-black text-slate-400 mb-1">🔁 عدد المحاولات (0 = مفتوح)</label>
           <input type="number" min="0" value={maxAttempts} onChange={(e) => setMaxAttempts(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#132329] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
         </div>
+        {isSuperAdmin && (
+          <div className="sm:col-span-2">
+            <label className="block text-[11px] font-black text-violet-300 mb-1">🔐 نطاق ظهور الامتحان (عام للطلاب أم سري خاص بحسابي فقط)</label>
+            <select
+              value={isPrivateMaster ? 'private' : 'public'}
+              onChange={(e) => {
+                const priv = e.target.value === 'private';
+                setIsPrivateMaster(priv);
+                if (priv) setOwnerKey('kh');
+              }}
+              className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-violet-500/40 text-xs font-bold"
+            >
+              <option value="public">🌍 عام للطلاب (الافتراضي — يظهر للطلاب عند النشر)</option>
+              <option value="private">🔒 خاص بحسابي الشخصي فقط (سري لـ KH — مخفي عن الطلاب والأدمن الفرعيين)</option>
+            </select>
+          </div>
+        )}
+        {isSuperAdmin && !isPrivateMaster && (
+          <div>
+            <label className="block text-[11px] font-black text-kh-gold mb-1">👤 تعيين المالك (الأدمن)</label>
+            <select value={ownerKey} onChange={(e) => setOwnerKey(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/40 text-xs font-bold">
+              <option value="kh">👑 الإدارة الرئيسية (KH)</option>
+              {Object.values(state.users || {}).filter((u) => u.role === 'sub_admin').map((sa) => (
+                <option key={sa.userKey} value={sa.userKey}>🛡️ {sa.fullName} (@{sa.username})</option>
+              ))}
+            </select>
+          </div>
+        )}
         <div className="flex items-end">
           {isSuperAdmin ? (
-            <label className="w-full flex items-center gap-2 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs font-extrabold cursor-pointer">
+            <label className={`w-full flex items-center gap-2 p-2.5 rounded-xl text-xs font-extrabold cursor-pointer border ${isPrivateMaster ? 'bg-violet-500/15 border-violet-500/40 text-violet-200' : 'bg-emerald-500/10 border-emerald-500/30'}`}>
               <input type="checkbox" checked={publishNow} onChange={(e) => setPublishNow(e.target.checked)} />
-              <span>نشر فوري + إشعار</span>
+              <span>{isPrivateMaster ? 'نشر لحسابي الشخصي فقط 🔒 (بدون إشعار)' : 'نشر فوري + إشعار'}</span>
             </label>
           ) : (
             <div className="w-full p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] font-black text-kh-gold text-center">

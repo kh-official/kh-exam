@@ -125,15 +125,32 @@ export default function AdminUsersTab() {
     showToast('تم إلغاء جدولة وضع الصيانة ✓', 'info');
   };
 
-  const toggleMaintenanceLockSubAdmins = () => {
-    const nextVal = !maintenanceLockSubAdmins;
+  const subAdminPublishGlobalLocked = Boolean(state.config?.subAdminPublishGlobalLocked);
+  const toggleGlobalSubAdminPublishLock = () => {
+    const nextVal = !subAdminPublishGlobalLocked;
     updateState((prev) => ({
       ...prev,
-      config: { ...prev.config, maintenanceLockSubAdmins: nextVal },
-      auditLogs: [{ id: Date.now(), actor: 'KH', action: nextVal ? 'قفل المنصة على الأدمن الفرعيين أثناء الصيانة' : 'السماح للأدمن الفرعيين بالدخول أثناء الصيانة', createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
+      config: { ...prev.config, subAdminPublishGlobalLocked: nextVal },
+      auditLogs: [{ id: Date.now(), actor: 'KH', action: nextVal ? 'إيقاف النشر لجميع الأدمن الفرعيين دفعة واحدة' : 'إعادة فتح النشر للأدمن الفرعيين', createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
     }), { immediate: true });
-    broadcastLiveSignal('config_patch', { maintenanceLockSubAdmins: nextVal });
-    showToast(nextVal ? '🔒 تم قفل المنصة على الأدمن الفرعيين أيضاً أثناء الصيانة (مفتوحة لـ KH فقط)' : '🔓 تم السماح للأدمن الفرعيين بالدخول أثناء الصيانة', 'info');
+    broadcastLiveSignal('config_patch', { subAdminPublishGlobalLocked: nextVal });
+    showToast(nextVal ? '🔒 تم إيقاف النشر والإخفاء عن جميع الأدمن الفرعيين فوراً' : '🔓 تم إعادة فتح النشر للأدمن الفرعيين حسب صلاحياتهم', 'info');
+  };
+
+  const toggleMaintenanceLockSubAdmins = () => {
+    const nextVal = !maintenanceLockSubAdmins;
+    setMSchedLockSub(nextVal);
+    updateState((prev) => {
+      const nextSched = prev.config?.maintenanceSchedule ? { ...prev.config.maintenanceSchedule, lockSubAdmins: nextVal } : prev.config?.maintenanceSchedule;
+      return {
+        ...prev,
+        config: { ...prev.config, maintenanceLockSubAdmins: nextVal, maintenanceSchedule: nextSched },
+        auditLogs: [{ id: Date.now(), actor: 'KH', action: nextVal ? 'قفل المنصة على الأدمن الفرعيين أثناء الصيانة' : 'السماح للأدمن الفرعيين بالدخول أثناء الصيانة', createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
+      };
+    }, { immediate: true });
+    const nextSchedBroadcast = state.config?.maintenanceSchedule ? { ...state.config.maintenanceSchedule, lockSubAdmins: nextVal } : undefined;
+    broadcastLiveSignal('config_patch', nextSchedBroadcast ? { maintenanceLockSubAdmins: nextVal, maintenanceSchedule: nextSchedBroadcast } : { maintenanceLockSubAdmins: nextVal });
+    showToast(nextVal ? '🔒 تم قفل المنصة على الأدمن الفرعيين أيضاً أثناء الصيانة (يدوي ومجدول)' : '🔓 تم السماح للأدمن الفرعيين بالدخول أثناء الصيانة (يدوي ومجدول)', 'info');
   };
 
   const toggleRegistration = () => {
@@ -342,6 +359,24 @@ export default function AdminUsersTab() {
               }`}
             >
               {regOpen ? <><UserCheck className="w-4 h-4" /><span>التسجيل مفتوح ✓</span></> : <><UserX className="w-4 h-4" /><span>التسجيل مغلق ✕</span></>}
+            </button>
+          </div>
+
+          <div className="glass-card rounded-3xl px-5 py-4 flex flex-wrap items-center justify-between gap-3 border border-purple-500/35">
+            <div>
+              <div className="font-black text-sm">🛡️ المفتاح الرئيسي لنشر الأدمن الفرعيين (الكل دفعة واحدة)</div>
+              <div className="text-[11px] font-bold text-slate-400 mt-0.5">
+                {subAdminPublishGlobalLocked ? 'النشر والإخفاء موقوف حالياً عن جميع الأدمن الفرعيين فوراً (يرفعون مسودات فقط)' : 'الأدمن الفرعيون ينشرون حسب صلاحياتهم الفردية وأذونات كل عنصر'}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={toggleGlobalSubAdminPublishLock}
+              className={`px-4 py-2.5 rounded-2xl text-xs font-black transition shrink-0 ${
+                subAdminPublishGlobalLocked ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40' : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+              }`}
+            >
+              {subAdminPublishGlobalLocked ? '🔒 نشر الفرعيين: موقوف للكل' : '🔓 نشر الفرعيين: مسموح'}
             </button>
           </div>
 

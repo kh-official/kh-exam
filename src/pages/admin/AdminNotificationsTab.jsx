@@ -20,7 +20,7 @@ export default function AdminNotificationsTab() {
   const [replyText, setReplyText] = useState('');
 
   const students = Object.values(state.users || {}).filter((u) => u.role === 'student');
-  const termExams = (state.exams || []).filter((e) => e.termId === activeTerm?.id && e.published);
+  const termExams = (state.exams || []).filter((e) => e.termId === activeTerm?.id && e.published && !e.isPrivateMaster);
   const reports = state.questionReports || [];
 
   const handleSendNotif = (e) => {

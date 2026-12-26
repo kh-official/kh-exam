@@ -27,10 +27,13 @@ export function getAttemptTime(att) {
  * First-Attempt-Only Leaderboard Engine (V2.7+ Fairness Rule)
  * Counts ONLY each student's earliest attempt per exam; excludes admins; scopes to active term.
  */
-export function computeFirstAttemptLeaderboard({ attempts, users, activeTermSubjectIds, subjectId = 'all' }) {
+export function computeFirstAttemptLeaderboard({ attempts, users, exams, activeTermSubjectIds, subjectId = 'all' }) {
+  const privateExamIds = new Set((exams || []).filter((e) => e?.isPrivateMaster).map((e) => e.id));
   const byUser = {};
   (attempts || []).forEach((att) => {
     if (!att || !att.userKey || !att.examId) return;
+    // V5.8 Private Master Rule: Exclude personal KH study exams from Leaderboard points
+    if (att.isPrivateMaster || privateExamIds.has(att.examId)) return;
     // V5.3 Fairness Rule: Count ONLY Simulation mode ('exam') attempts (exclude instant-correction 'study' mode)
     if (att.mode === 'study') return;
     if (subjectId === 'all' && activeTermSubjectIds && !activeTermSubjectIds.has(att.subjectId)) return;

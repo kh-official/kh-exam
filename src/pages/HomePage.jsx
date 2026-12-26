@@ -67,11 +67,12 @@ export default function HomePage() {
     const lb = computeFirstAttemptLeaderboard({
       attempts: state.attempts,
       users: state.users,
+      exams: state.exams,
       activeTermSubjectIds,
       subjectId: 'all'
     });
     return lb.find((x) => x.userKey === currentUserKey) || null;
-  }, [state.attempts, state.users, activeTermSubjectIds, currentUserKey]);
+  }, [state.attempts, state.users, state.exams, activeTermSubjectIds, currentUserKey]);
 
   // Instant Zero-Network Quick Search
   const searchResults = useMemo(() => {

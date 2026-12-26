@@ -10,16 +10,17 @@ export default function AdminAnalyticsTab() {
   const lbRows = useMemo(() => computeFirstAttemptLeaderboard({
     attempts: state.attempts,
     users: state.users,
+    exams: state.exams,
     activeTermSubjectIds,
     subjectId: 'all'
-  }), [state.attempts, state.users, activeTermSubjectIds]);
+  }), [state.attempts, state.users, state.exams, activeTermSubjectIds]);
 
   const hardest = useMemo(() => {
     const missMap = {};
     const examMap = Object.fromEntries((state.exams || []).map((e) => [e.id, e]));
     (state.attempts || []).forEach((att) => {
       const ex = examMap[att.examId];
-      if (!ex || ex.termId !== activeTerm?.id) return;
+      if (!ex || ex.termId !== activeTerm?.id || ex.isPrivateMaster) return;
       (att.wrongQIds || []).forEach((qIdx) => {
         const q = (ex.questions || [])[qIdx];
         if (!q) return;

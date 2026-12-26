@@ -320,9 +320,19 @@ export function AppProvider({ children }) {
         const cur = stateRef.current;
         let next = cur;
         if (payload.kind === 'exam') {
-          next = { ...cur, exams: (cur.exams || []).map((e) => (e.id === payload.id ? { ...e, published: Boolean(payload.published), publishAt: '', scheduledNotifSent: false } : e)) };
+          const isPub = Boolean(payload.published);
+          next = {
+            ...cur,
+            exams: (cur.exams || []).map((e) => (e.id === payload.id ? { ...e, published: isPub, publishAt: '', scheduledNotifSent: false } : e)),
+            notifications: isPub ? cur.notifications : (cur.notifications || []).filter((n) => n.examId !== payload.id)
+          };
         } else if (payload.kind === 'lesson') {
-          next = { ...cur, lessons: (cur.lessons || []).map((l) => (l.id === payload.id ? { ...l, published: Boolean(payload.published) } : l)) };
+          const isPub = Boolean(payload.published);
+          next = {
+            ...cur,
+            lessons: (cur.lessons || []).map((l) => (l.id === payload.id ? { ...l, published: isPub } : l)),
+            notifications: isPub ? cur.notifications : (cur.notifications || []).filter((n) => n.lessonId !== payload.id)
+          };
         } else if (payload.kind === 'hide_all_term') {
           next = {
             ...cur,
@@ -578,7 +588,7 @@ export function AppProvider({ children }) {
       );
       if (!dueExams.length) return;
       const dueIds = new Set(dueExams.map((e) => e.id));
-      const newNotifs = dueExams.map((ex) => {
+      const newNotifs = dueExams.filter((ex) => !ex.isPrivateMaster).map((ex) => {
         const subName = (cur.subjects || []).find((s) => s.id === ex.subjectId)?.name || '';
         return {
           id: uid('notif'),
@@ -716,8 +726,14 @@ export function AppProvider({ children }) {
 
   const isExamVisibleToStudent = useCallback((exam) => {
     if (!exam) return false;
+    if (exam.isPrivateMaster) {
+      const khStudyKey = state.config?.khPersonalStudyUserKey || '';
+      const isAllowedViewer = isSuperAdmin || (Boolean(khStudyKey) && currentUserKey === khStudyKey);
+      if (!isAllowedViewer) return false;
+      return isExamLiveBySchedule(exam);
+    }
     return isExamLiveBySchedule(exam) || isExamUnlockedByLesson(exam.id);
-  }, [isExamUnlockedByLesson]);
+  }, [isExamUnlockedByLesson, isSuperAdmin, currentUserKey, state.config?.khPersonalStudyUserKey]);
 
   const markLessonCompleted = useCallback((lessonId, lastPage = 1) => {
     if (!currentUserKey) return;
