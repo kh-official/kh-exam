@@ -54,21 +54,90 @@ export default function AdminLessonsTab() {
     setEditingId(null); setFTitle(''); setFOwnerKey('kh'); setFPdfUrl(''); setFPdfLabel(''); setFText(''); setFLinkedIds([]); setFRequireGate(false); setShowAdd(false);
   };
 
-  const browseGithubPdfs = async (path = 'public/pdfs') => {
+  const GH_TREE_CACHE_KEY = 'kh_gh_pdf_tree_cache_v1';
+  const GH_TREE_TTL_MS = 10 * 60 * 1000; // 10 minutes cache -> 1 single GitHub API request instead of 60+
+
+  const clearGhTreeCache = () => {
+    try { sessionStorage.removeItem(GH_TREE_CACHE_KEY); } catch {}
+  };
+
+  const listDirFromTree = (treeEntries, dirPath) => {
+    const prefix = dirPath.endsWith('/') ? dirPath : `${dirPath}/`;
+    const dirs = new Map();
+    const files = [];
+    (treeEntries || []).forEach((entry) => {
+      const ep = entry?.path || '';
+      if (!ep.startsWith(prefix)) return;
+      const rest = ep.slice(prefix.length);
+      if (!rest) return;
+      const slashIdx = rest.indexOf('/');
+      if (slashIdx !== -1) {
+        const subName = rest.slice(0, slashIdx);
+        if (!dirs.has(subName)) {
+          dirs.set(subName, { name: subName, path: `${prefix}${subName}`, type: 'dir' });
+        }
+      } else if (entry.type === 'tree') {
+        if (!dirs.has(rest)) {
+          dirs.set(rest, { name: rest, path: ep, type: 'dir' });
+        }
+      } else if (/\.pdf$/i.test(rest)) {
+        files.push({ name: rest, path: ep, type: 'file' });
+      }
+    });
+    const sortedDirs = [...dirs.values()].sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
+    const sortedFiles = files.sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
+    return [...sortedDirs, ...sortedFiles];
+  };
+
+  const getGithubPdfTree = async (repo, forceRefresh = false) => {
+    if (!forceRefresh) {
+      try {
+        const cached = JSON.parse(sessionStorage.getItem(GH_TREE_CACHE_KEY) || 'null');
+        if (cached && cached.repo === repo && Array.isArray(cached.entries) && (Date.now() - cached.fetchedAt) < GH_TREE_TTL_MS) {
+          return cached.entries;
+        }
+      } catch {}
+    }
+    let res = await fetch(`https://api.github.com/repos/${repo}/git/trees/main?recursive=1`, { cache: 'no-store' });
+    if (res.status === 404) {
+      res = await fetch(`https://api.github.com/repos/${repo}/git/trees/master?recursive=1`, { cache: 'no-store' });
+    }
+    if (!res.ok) {
+      const err = new Error('HTTP ' + res.status);
+      err.status = res.status;
+      throw err;
+    }
+    const data = await res.json();
+    const entries = (Array.isArray(data?.tree) ? data.tree : [])
+      .filter((x) => x?.path && (x.path.startsWith('public/pdfs/') || x.path.startsWith('pdfs/')) && (x.type === 'tree' || /\.pdf$/i.test(x.path)))
+      .map((x) => ({ path: x.path, type: x.type }));
+    try {
+      sessionStorage.setItem(GH_TREE_CACHE_KEY, JSON.stringify({ repo, fetchedAt: Date.now(), entries }));
+    } catch {}
+    return entries;
+  };
+
+  const browseGithubPdfs = async (path = 'public/pdfs', forceRefresh = false) => {
     setGhOpen(true); setGhPath(path); setGhLoading(true);
     try {
       const repo = state.config.githubRepo || 'kh-official/kh-exam';
-      let res = await fetch(`https://api.github.com/repos/${repo}/contents/${path}`, { cache: 'no-store' });
-      if (!res.ok && path === 'public/pdfs') {
-        res = await fetch(`https://api.github.com/repos/${repo}/contents/pdfs`, { cache: 'no-store' });
-        if (res.ok) setGhPath('pdfs');
+      const treeEntries = await getGithubPdfTree(repo, forceRefresh);
+      let items = listDirFromTree(treeEntries, path);
+      if (!items.length && path === 'public/pdfs') {
+        const altItems = listDirFromTree(treeEntries, 'pdfs');
+        if (altItems.length) {
+          setGhPath('pdfs');
+          items = altItems;
+        }
       }
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const data = await res.json();
-      setGhItems(Array.isArray(data) ? data.filter((x) => x.type === 'dir' || /\.pdf$/i.test(x.name)) : []);
-    } catch {
+      setGhItems(items);
+    } catch (err) {
       setGhItems([]);
-      showToast('تعذر الاتصال بـ GitHub (تأكد من الاتصال بالإنترنت)', 'warning');
+      if (err?.status === 403) {
+        showToast('⏳ وصلت مؤقتاً للحد المجاني لـ GitHub API (60 طلب/ساعة) — انتظر قليلاً أو غيّر الشبكة', 'warning');
+      } else {
+        showToast('تعذر الاتصال بـ GitHub (تأكد من الاتصال بالإنترنت)', 'warning');
+      }
     } finally { setGhLoading(false); }
   };
 
@@ -124,6 +193,7 @@ export default function AdminLessonsTab() {
             body: { path: targetPath, contentBase64: base64Body, message: `Upload KH EXAM PDF: ${targetPath}` }
           });
           if (!error && data?.ok && data?.url) {
+            clearGhTreeCache();
             setFPdfUrl(data.url);
             setFPdfLabel(`✅ مرفوع على GitHub CDN (${(file.size / (1024 * 1024)).toFixed(2)} MB) • ${targetPath}`);
             showToast('تم رفع ملف الـ PDF تلقائياً إلى GitHub وتجهيز رابطه الفوري ✓', 'success');
@@ -402,11 +472,16 @@ export default function AdminLessonsTab() {
             <div className="space-y-2.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46]">
                 <span className="font-mono text-[11px] font-bold text-slate-400 truncate" dir="ltr">{ghPath}</span>
-                {ghPath !== 'public/pdfs' && ghPath !== 'pdfs' && (
-                  <button type="button" onClick={() => browseGithubPdfs(ghPath.split('/').slice(0, -1).join('/') || 'public/pdfs')} className="px-3 py-1 rounded-lg bg-kh-accent/15 text-kh-accent font-black shrink-0">
-                    ↩ رجوع
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button type="button" onClick={() => browseGithubPdfs(ghPath, true)} className="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-[#192d35] text-slate-300 font-black" title="تحديث شجرة الملفات من GitHub">
+                    🔄 تحديث
                   </button>
-                )}
+                  {ghPath !== 'public/pdfs' && ghPath !== 'pdfs' && (
+                    <button type="button" onClick={() => browseGithubPdfs(ghPath.split('/').slice(0, -1).join('/') || 'public/pdfs')} className="px-3 py-1 rounded-lg bg-kh-accent/15 text-kh-accent font-black">
+                      ↩ رجوع
+                    </button>
+                  )}
+                </div>
               </div>
               {ghLoading ? (
                 <div className="text-center py-8 font-bold text-slate-400">⏳ جاري تحميل المجلد من GitHub...</div>
