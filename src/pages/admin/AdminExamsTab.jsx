@@ -127,13 +127,31 @@ export default function AdminExamsTab() {
 
   const hideAllTermContent = async () => {
     if (!isSuperAdmin) return;
+    if (!window.confirm('هل تريد إخفاء جميع شروحات وامتحانات الطلاب في هذا الترم؟ (امتحاناتك الخاصة السرية لن تتأثر)')) return;
     broadcastLiveSignal('content_vis', { kind: 'hide_all_term', termId: activeTerm?.id });
+    updateState((prev) => {
+      const hiddenExamIds = new Set((prev.exams || []).filter((e) => e.termId === activeTerm?.id && !e.isPrivateMaster).map((e) => e.id));
+      const hiddenLessonIds = new Set((prev.lessons || []).filter((l) => l.termId === activeTerm?.id).map((l) => l.id));
+      return {
+        ...prev,
+        exams: (prev.exams || []).map((e) => (e.termId === activeTerm?.id && !e.isPrivateMaster ? { ...e, published: false, publishAt: '', scheduledNotifSent: false, updatedAt: new Date().toISOString() } : e)),
+        lessons: (prev.lessons || []).map((l) => (l.termId === activeTerm?.id ? { ...l, published: false, updatedAt: new Date().toISOString() } : l)),
+        notifications: (prev.notifications || []).filter((n) => !hiddenExamIds.has(n.examId) && !hiddenLessonIds.has(n.lessonId))
+      };
+    }, { immediate: true });
+    showToast('🔒 تم إخفاء جميع شروحات وامتحانات الطلاب في الترم (امتحاناتك الخاصة السرية لم تتأثر) ✓', 'success');
+  };
+
+  const publishAllTermContent = async () => {
+    if (!isSuperAdmin) return;
+    if (!window.confirm('هل تريد إظهار ونشر جميع شروحات وامتحانات الطلاب في هذا الترم؟ (امتحاناتك الخاصة السرية ستظل كما هي ولن تُنشر للطلاب)')) return;
+    broadcastLiveSignal('content_vis', { kind: 'publish_all_term', termId: activeTerm?.id });
     updateState((prev) => ({
       ...prev,
-      exams: (prev.exams || []).map((e) => (e.termId === activeTerm?.id ? { ...e, published: false, publishAt: '', scheduledNotifSent: false } : e)),
-      lessons: (prev.lessons || []).map((l) => (l.termId === activeTerm?.id ? { ...l, published: false, updatedAt: new Date().toISOString() } : l))
+      exams: (prev.exams || []).map((e) => (e.termId === activeTerm?.id && !e.isPrivateMaster ? { ...e, published: true, publishAt: '', scheduledNotifSent: false, updatedAt: new Date().toISOString() } : e)),
+      lessons: (prev.lessons || []).map((l) => (l.termId === activeTerm?.id ? { ...l, published: true, updatedAt: new Date().toISOString() } : l))
     }), { immediate: true });
-    showToast('🔒 تم إخفاء جميع شروحات وامتحانات الترم عن الطلاب (محفوظة بالكامل عندك في الإدارة) ✓', 'success');
+    showToast('👁️ تم إظهار جميع شروحات وامتحانات الطلاب في الترم (امتحاناتك الخاصة السرية محمية كما هي) ✓', 'success');
   };
 
   // V5.9 Unified 3-Way Publish Hierarchy: Global Switch -> Per-User Permission -> Per-Item Lock
@@ -357,13 +375,24 @@ export default function AdminExamsTab() {
           <span>⏰ الامتحانات المجدولة ({scheduledExams.length})</span>
         </button>
         {isSuperAdmin && (
-          <button
-            type="button"
-            onClick={hideAllTermContent}
-            className="px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/35 text-xs font-black transition"
-          >
-            🔒 إخفاء كل شروحات وامتحانات الترم
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={publishAllTermContent}
+              className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/35 text-xs font-black transition"
+              title="إظهار كل شروحات وامتحانات الطلاب فقط (لا يمس امتحاناتك الخاصة السرية)"
+            >
+              👁️ إظهار كل شروحات وامتحانات الطلاب
+            </button>
+            <button
+              type="button"
+              onClick={hideAllTermContent}
+              className="px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/35 text-xs font-black transition"
+              title="إخفاء كل شروحات وامتحانات الطلاب فقط (لا يمس امتحاناتك الخاصة السرية)"
+            >
+              🔒 إخفاء كل شروحات وامتحانات الطلاب
+            </button>
+          </div>
         )}
       </div>
 

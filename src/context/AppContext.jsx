@@ -334,10 +334,19 @@ export function AppProvider({ children }) {
             notifications: isPub ? cur.notifications : (cur.notifications || []).filter((n) => n.lessonId !== payload.id)
           };
         } else if (payload.kind === 'hide_all_term') {
+          const hiddenExamIds = new Set((cur.exams || []).filter((e) => e.termId === payload.termId && !e.isPrivateMaster).map((e) => e.id));
+          const hiddenLessonIds = new Set((cur.lessons || []).filter((l) => l.termId === payload.termId).map((l) => l.id));
           next = {
             ...cur,
-            exams: (cur.exams || []).map((e) => (e.termId === payload.termId ? { ...e, published: false, publishAt: '', scheduledNotifSent: false } : e)),
-            lessons: (cur.lessons || []).map((l) => (l.termId === payload.termId ? { ...l, published: false } : l))
+            exams: (cur.exams || []).map((e) => (e.termId === payload.termId && !e.isPrivateMaster ? { ...e, published: false, publishAt: '', scheduledNotifSent: false } : e)),
+            lessons: (cur.lessons || []).map((l) => (l.termId === payload.termId ? { ...l, published: false } : l)),
+            notifications: (cur.notifications || []).filter((n) => !hiddenExamIds.has(n.examId) && !hiddenLessonIds.has(n.lessonId))
+          };
+        } else if (payload.kind === 'publish_all_term') {
+          next = {
+            ...cur,
+            exams: (cur.exams || []).map((e) => (e.termId === payload.termId && !e.isPrivateMaster ? { ...e, published: true, publishAt: '', scheduledNotifSent: false } : e)),
+            lessons: (cur.lessons || []).map((l) => (l.termId === payload.termId ? { ...l, published: true } : l))
           };
         }
         holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);

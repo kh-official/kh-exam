@@ -5,6 +5,7 @@ import { Plus, Trash2, Eye, FolderOpen, FileUp, Pencil } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import Modal from '../../components/common/Modal';
 import { uid } from '../../utils/crypto';
+import { detectSubjectAndChapter, subjectSlugFromName } from '../../utils/smartDetect';
 
 export default function AdminLessonsTab() {
   const { state, updateState, currentUser, currentUserKey, isSuperAdmin, activeTerm, activeTermSubjects, addNotification, showToast, openLesson } = useApp();
@@ -52,6 +53,31 @@ export default function AdminLessonsTab() {
 
   const resetForm = () => {
     setEditingId(null); setFTitle(''); setFOwnerKey('kh'); setFPdfUrl(''); setFPdfLabel(''); setFText(''); setFLinkedIds([]); setFRequireGate(false); setShowAdd(false);
+  };
+
+  // V5.10 Context-Aware Add Form: pre-selects currently viewed subject & chapter automatically
+  const openAddFormSmart = () => {
+    if (showAdd) {
+      resetForm();
+      return;
+    }
+    setEditingId(null);
+    setFTitle('');
+    setFOwnerKey('kh');
+    setFPdfUrl('');
+    setFPdfLabel('');
+    setFText('');
+    setFLinkedIds([]);
+    setFRequireGate(false);
+    const activeSub = (selectedSubId && scopedSubjects.find((s) => s.id === selectedSubId)) || scopedSubjects[0] || null;
+    if (activeSub) {
+      setFSub(activeSub.id);
+      const validChap = chapFilter !== 'all' && (activeSub.chapters || []).some((c) => c.id === chapFilter)
+        ? chapFilter
+        : (activeSub.chapters?.[0]?.id || '');
+      setFChap(validChap);
+    }
+    setShowAdd(true);
   };
 
   const GH_TREE_CACHE_KEY = 'kh_gh_pdf_tree_cache_v1';
@@ -117,13 +143,31 @@ export default function AdminLessonsTab() {
     return entries;
   };
 
-  const browseGithubPdfs = async (path = 'public/pdfs', forceRefresh = false) => {
-    setGhOpen(true); setGhPath(path); setGhLoading(true);
+  const resolveSmartStartPath = (treeEntries, requestedPath) => {
+    if (requestedPath !== '__smart__') return requestedPath;
+    const subObj = scopedSubjects.find((s) => s.id === fSub);
+    const slug = subjectSlugFromName(subObj?.name || '');
+    const termMap = { y1_t1: 'year1_term1', y1_t2: 'year1_term2', y2_t1: 'year2_term1', y2_t2: 'year2_term2', y3_t1: 'year3_term1', y3_t2: 'year3_term2', y4_t1: 'year4_term1', y4_t2: 'year4_term2' };
+    const termDir = termMap[activeTerm?.id] || '';
+    const candidates = [];
+    if (termDir && slug) candidates.push(`public/pdfs/${termDir}/${slug}`);
+    if (termDir) candidates.push(`public/pdfs/${termDir}`);
+    candidates.push('public/pdfs');
+    for (const c of candidates) {
+      if (listDirFromTree(treeEntries, c).length > 0) return c;
+    }
+    return 'public/pdfs';
+  };
+
+  const browseGithubPdfs = async (path = '__smart__', forceRefresh = false) => {
+    setGhOpen(true); setGhLoading(true);
     try {
       const repo = state.config.githubRepo || 'kh-official/kh-exam';
       const treeEntries = await getGithubPdfTree(repo, forceRefresh);
-      let items = listDirFromTree(treeEntries, path);
-      if (!items.length && path === 'public/pdfs') {
+      const effectivePath = resolveSmartStartPath(treeEntries, path);
+      setGhPath(effectivePath);
+      let items = listDirFromTree(treeEntries, effectivePath);
+      if (!items.length && effectivePath === 'public/pdfs') {
         const altItems = listDirFromTree(treeEntries, 'pdfs');
         if (altItems.length) {
           setGhPath('pdfs');
@@ -302,7 +346,7 @@ export default function AdminLessonsTab() {
     <div className="space-y-4">
       <div className="glass-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-2">
         <div className="text-sm font-black">📚 تنظيم الشرح والملخصات (PDF) — الترم النشط ({termLessons.length})</div>
-        <button type="button" onClick={() => { if (showAdd) resetForm(); else setShowAdd(true); }} className="px-4 py-2 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black inline-flex items-center gap-1">
+        <button type="button" onClick={openAddFormSmart} className="px-4 py-2 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black inline-flex items-center gap-1">
           <Plus className="w-4 h-4" /><span>{showAdd ? 'إغلاق النموذج' : 'إضافة شرح / PDF جديد'}</span>
         </button>
       </div>
@@ -331,7 +375,7 @@ export default function AdminLessonsTab() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-black text-kh-accent">📄 ملف الـ PDF:</span>
               <div className="flex flex-wrap gap-2">
-                <button type="button" onClick={() => browseGithubPdfs('public/pdfs')} className="px-3 py-1.5 rounded-xl bg-kh-gold text-[#0c171b] text-[11px] font-black inline-flex items-center gap-1"><FolderOpen className="w-3.5 h-3.5" /><span>استعراض pdfs من GitHub</span></button>
+                <button type="button" onClick={() => browseGithubPdfs('__smart__')} className="px-3 py-1.5 rounded-xl bg-kh-gold text-[#0c171b] text-[11px] font-black inline-flex items-center gap-1"><FolderOpen className="w-3.5 h-3.5" /><span>استعراض pdfs من GitHub</span></button>
                 <label className="px-3 py-1.5 rounded-xl bg-kh-accent/15 text-kh-accent text-[11px] font-black cursor-pointer inline-flex items-center gap-1"><FileUp className="w-3.5 h-3.5" /><span>{uploadingPdf ? '⏳ جاري الرفع...' : 'رفع مباشر (≤ 4 MB)'}</span><input type="file" accept="application/pdf" onChange={handleDirectPdfUpload} className="hidden" /></label>
               </div>
             </div>
@@ -499,6 +543,14 @@ export default function AdminLessonsTab() {
                           else {
                             setFPdfUrl(item.path.replace(/^public\//, ''));
                             setFPdfLabel(`✅ تم اختيار من GitHub: ${item.name}`);
+                            const info = detectSubjectAndChapter(item.path, scopedSubjects);
+                            if (info.subjectId) setFSub(info.subjectId);
+                            if (info.chapterId) setFChap(info.chapterId);
+                            else if (info.subjectObj?.chapters?.[0]?.id && info.subjectId !== fSub) setFChap(info.subjectObj.chapters[0].id);
+                            if (!fTitle.trim() && info.suggestedLessonTitle) setFTitle(info.suggestedLessonTitle);
+                            if (info.subjectObj) {
+                              showToast(`✨ تم التعرف تلقائياً: ${info.subjectObj.name}${info.chapterObj ? ` • ${info.chapterObj.name}` : ''} ✓`, 'success');
+                            }
                             setGhOpen(false);
                           }
                         }}

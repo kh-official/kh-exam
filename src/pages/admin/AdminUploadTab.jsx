@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { UploadCloud, FileUp, Copy, GitMerge, FileCode, PenTool, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { uid } from '../../utils/crypto';
+import { detectSubjectAndChapter } from '../../utils/smartDetect';
 
 const SAMPLE_JSON = JSON.stringify([
   {
@@ -53,15 +54,42 @@ export default function AdminUploadTab() {
   );
   const subExamsForMerge = (state.exams || []).filter((e) => e.subjectId === subId && (isSuperAdmin || !e.isPrivateMaster) && (e.questions || []).length > 0);
 
+  const applySmartExamDetect = (rawName, rawText) => {
+    let parsed = null;
+    try { parsed = JSON.parse(rawText); } catch {}
+    const info = detectSubjectAndChapter(rawName, scopedSubjects, parsed);
+    if (info.subjectId) setSubId(info.subjectId);
+    if (info.category === 'exam') {
+      setCategory('exam');
+    } else if (info.chapterId) {
+      setCategory('chapter');
+      setChapId(info.chapterId);
+    } else if (info.subjectObj?.chapters?.[0]?.id) {
+      setChapId(info.subjectObj.chapters[0].id);
+    }
+    if (info.suggestedExamTitle) {
+      setTitle(info.suggestedExamTitle);
+    } else if (!title && rawName) {
+      setTitle(rawName.replace(/\.json$/i, ''));
+    }
+    return info;
+  };
+
   const handleJsonFilePick = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setFileName(file.name);
     const reader = new FileReader();
     reader.onload = () => {
-      setJsonText(String(reader.result || ''));
-      if (!title) setTitle(file.name.replace(/\.json$/i, ''));
-      showToast(`تم تحميل الملف: ${file.name} ✓`, 'success');
+      const txt = String(reader.result || '');
+      setJsonText(txt);
+      const info = applySmartExamDetect(file.name, txt);
+      if (info.subjectObj) {
+        const detPart = info.category === 'exam' ? 'شامل/فاينل' : (info.chapterObj?.name || '');
+        showToast(`✨ تم التعرف تلقائياً: ${info.subjectObj.name}${detPart ? ` • ${detPart}` : ''} ✓`, 'success');
+      } else {
+        showToast(`تم تحميل الملف: ${file.name} ✓`, 'success');
+      }
     };
     reader.readAsText(file, 'utf-8');
   };
