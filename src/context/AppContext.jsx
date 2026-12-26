@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   loadLocalState, saveLocalState, loadSessionUserKey, saveSessionUserKey,
-  syncFromSupabase, checkCloudRevAndSync, pushStateToSupabase, pushNotificationToSupabase, pushAttemptToSupabase, isCloudPushBusy, holdIncomingSync, setLiveBroadcastChannel, broadcastLiveSignal, purgeUserFromStateObj, purgeUserFromAutoBackup, subscribeCloudSyncState, sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic, subscribeDeviceToWebPush, unsubscribeDeviceFromWebPush, triggerClosedAppWebPush
+  syncFromSupabase, checkCloudRevAndSync, getKnownRev, pushStateToSupabase, pushNotificationToSupabase, pushAttemptToSupabase, isCloudPushBusy, holdIncomingSync, setLiveBroadcastChannel, broadcastLiveSignal, purgeUserFromStateObj, purgeUserFromAutoBackup, subscribeCloudSyncState, sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic, subscribeDeviceToWebPush, unsubscribeDeviceFromWebPush, triggerClosedAppWebPush
 } from '../services/dataService';
 import { isSupabaseConfigured, supabase } from '../services/supabaseClient';
 import { uid } from '../utils/crypto';
@@ -179,23 +179,49 @@ export function AppProvider({ children }) {
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
     checkV5ShieldHealth();
-    syncFromSupabase(stateRef.current, true).then(({ synced, state: next }) => {
+    // V5.11 Smart Boot Sync: if localStorage already has valid state & rev, check 20-byte rev first (0 MB Egress on reload!)
+    const hasWarmCache = Boolean(getKnownRev() && stateRef.current?.config && (stateRef.current?.subjects || []).length > 0);
+    const bootSyncPromise = hasWarmCache
+      ? checkCloudRevAndSync(stateRef.current)
+      : syncFromSupabase(stateRef.current, true);
+    bootSyncPromise.then(({ synced, state: next }) => {
       if (synced) {
         stateRef.current = next;
         setState(next);
-        setCloudMode('supabase');
       }
+      setCloudMode('supabase');
     });
-    const channel = supabase
-      .channel('kh-exam-live', { config: { broadcast: { self: false } } })
-      .on('broadcast', { event: 'state_rev' }, () => {
+
+    let revSyncTimer = null;
+    let lastFullRevSyncAt = 0;
+    const scheduleJitteredRevSync = (incomingRev) => {
+      if (isCloudPushBusy()) return;
+      if (incomingRev && Number(incomingRev) === getKnownRev()) return;
+      if (revSyncTimer) return; // Coalesce rapid admin bursts into ONE staggered sync
+      const activeKey = loadSessionUserKey();
+      const activeRole = activeKey ? stateRef.current?.users?.[activeKey]?.role : '';
+      const isAdmViewer = activeRole === 'super_admin' || activeRole === 'sub_admin';
+      const minGap = isAdmViewer ? 3000 : 18000;
+      const waitCooldown = Math.max(0, minGap - (Date.now() - lastFullRevSyncAt));
+      // Spread up to 1,000 students gently over 1.5s–11s so Postgres NEVER sees a thundering herd!
+      const jitterMs = isAdmViewer ? 350 : (1500 + Math.floor(Math.random() * 9500));
+      revSyncTimer = setTimeout(() => {
+        revSyncTimer = null;
         if (isCloudPushBusy()) return;
-        syncFromSupabase(stateRef.current, false).then(({ synced, state: next }) => {
+        lastFullRevSyncAt = Date.now();
+        checkCloudRevAndSync(stateRef.current).then(({ synced, state: next }) => {
           if (synced) {
             stateRef.current = next;
             setState(next);
           }
         });
+      }, waitCooldown + jitterMs);
+    };
+
+    const channel = supabase
+      .channel('kh-exam-live', { config: { broadcast: { self: false } } })
+      .on('broadcast', { event: 'state_rev' }, ({ payload }) => {
+        scheduleJitteredRevSync(payload?.rev);
       })
       .on('broadcast', { event: 'chat_msg' }, ({ payload }) => {
         if (!payload?.msg || !payload?.roomId || !payload?.key) return;
@@ -519,20 +545,12 @@ export function AppProvider({ children }) {
         const next = { ...cur, dailyStudyPlans: [payload.plan, ...(cur.dailyStudyPlans || [])] };
         holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'app_state' }, () => {
-        if (isCloudPushBusy()) return;
-        checkCloudRevAndSync(stateRef.current).then(({ synced, state: next }) => {
-          if (synced) {
-            stateRef.current = next;
-            setState(next);
-          }
-        });
-      })
       .subscribe();
     setLiveBroadcastChannel(channel);
     let lastFocusSync = 0;
     const triggerSmartSync = () => {
-      if (isCloudPushBusy() || Date.now() - lastFocusSync < 4000) return;
+      // V5.11: 45s cooldown on focus/visibility checks (20-byte rev check only; live events arrive in 0s via broadcast!)
+      if (isCloudPushBusy() || Date.now() - lastFocusSync < 45000) return;
       lastFocusSync = Date.now();
       checkCloudRevAndSync(stateRef.current).then(({ synced, state: next }) => {
         if (synced) {
@@ -547,6 +565,7 @@ export function AppProvider({ children }) {
     window.addEventListener('focus', triggerSmartSync);
     window.addEventListener('online', triggerSmartSync);
     document.addEventListener('visibilitychange', onVisibility);
+    // V5.11: Gentle 90-second rev-only safety check (down from 5s -> 18x fewer Postgres queries!)
     const pollTimer = setInterval(() => {
       if (document.visibilityState === 'visible' && !isCloudPushBusy()) {
         checkCloudRevAndSync(stateRef.current).then(({ synced, state: next }) => {
@@ -556,8 +575,9 @@ export function AppProvider({ children }) {
           }
         });
       }
-    }, 5000);
+    }, 90000);
     return () => {
+      if (revSyncTimer) clearTimeout(revSyncTimer);
       clearInterval(pollTimer);
       window.removeEventListener('focus', triggerSmartSync);
       window.removeEventListener('online', triggerSmartSync);

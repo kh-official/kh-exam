@@ -188,6 +188,19 @@ if (typeof window !== 'undefined' && !window.__khBeforeUnloadWired) {
   });
 }
 
+const _sentReportIds = new Set();
+
+function withTimeout(promise, ms = 25000, label = 'SYNC_TIMEOUT') {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(label)), ms))
+  ]);
+}
+
+export function getKnownRev() {
+  return _knownRev;
+}
+
 function setKnownRev(rev) {
   if (rev && rev !== _knownRev) {
     _knownRev = rev;
@@ -216,82 +229,141 @@ async function _flushPushQueue() {
     _syncHoldUntil = Date.now() + 3500;
     let ok = false;
     try {
-      // CRITICAL MULTI-USER GUARD: Always Read-Merge-Write with latest cloud row before upserting
-      // so a stale student tab can NEVER overwrite newer students, published lessons/exams, or chat!
+      if (!_v5Checked) await withTimeout(checkV5ShieldHealth(), 10000, 'SHIELD_CHECK_TIMEOUT');
+      const sKey = loadSessionUserKey();
+      const localUser = sKey ? payload.users?.[sKey] : null;
+      const isAdm = localUser?.role === 'super_admin' || localUser?.role === 'sub_admin';
+
+      // V5.11 1000-Student Anti-Egress Architecture:
+      // - Students on V5 Shield use direct atomic RPC (0 KB pre-fetch instead of downloading entire multi-MB app_state!)
+      // - Admins still do full Read-Merge-Write before kh_v5_admin_commit so concurrent student registrations/attempts are NEVER lost!
       let finalPayload = payload;
       let cloudRev = 0;
-      try {
-        const { data: latestRow } = await supabase
-          .from('app_state')
-          .select('data, rev')
-          .eq('id', 'main')
-          .maybeSingle();
-        var serverSnapshot = null;
-        if (latestRow?.data?.config) {
-          serverSnapshot = latestRow.data;
-          cloudRev = Number(latestRow.rev || 0);
-          finalPayload = mergeStateBeforeCloudPush(latestRow.data, payload);
-        }
-      } catch {}
+      let serverSnapshot = null;
 
-      if (!_v5Checked) await checkV5ShieldHealth();
+      const needsPreFetch = !_v5ShieldActive || isAdm || !sKey || !localUser;
+      if (needsPreFetch) {
+        try {
+          const { data: latestRow } = await withTimeout(
+            supabase.from('app_state').select('data, rev').eq('id', 'main').maybeSingle(),
+            20000,
+            'PREFETCH_TIMEOUT'
+          );
+          if (latestRow?.data?.config) {
+            serverSnapshot = latestRow.data;
+            cloudRev = Number(latestRow.rev || 0);
+            finalPayload = mergeStateBeforeCloudPush(latestRow.data, payload);
+          }
+        } catch {}
+      }
+
       let error = null;
       let rev = Math.max(Date.now(), cloudRev + 1, _knownRev + 1);
+      let shouldBroadcastRev = false;
 
       if (_v5ShieldActive) {
-        const sKey = loadSessionUserKey();
         const sUser = sKey ? (finalPayload.users?.[sKey] || payload.users?.[sKey]) : null;
-        const isAdm = sUser?.role === 'super_admin' || sUser?.role === 'sub_admin';
-        // Use server's pre-change passwordHash for RPC auth so password changes succeed cleanly!
         const authPwHash = serverSnapshot?.users?.[sKey]?.passwordHash || sUser?.passwordHash || '';
         if (isAdm && authPwHash) {
-          const { data: rpcRes, error: rpcErr } = await supabase.rpc('kh_v5_admin_commit', {
-            p_admin_key: sKey,
-            p_admin_pw_hash: authPwHash,
-            p_new_state: finalPayload,
-            p_action_note: 'admin_state_sync'
-          });
+          const { data: rpcRes, error: rpcErr } = await withTimeout(
+            supabase.rpc('kh_v5_admin_commit', {
+              p_admin_key: sKey,
+              p_admin_pw_hash: authPwHash,
+              p_new_state: finalPayload,
+              p_action_note: 'admin_state_sync'
+            }),
+            25000,
+            'ADMIN_COMMIT_TIMEOUT'
+          );
           if (rpcErr || !rpcRes?.ok) error = rpcErr || new Error(rpcRes?.error || 'ADMIN_COMMIT_FAILED');
-          else if (rpcRes.rev) rev = Number(rpcRes.rev);
+          else {
+            if (rpcRes.rev) rev = Number(rpcRes.rev);
+            shouldBroadcastRev = true;
+          }
         } else if (sKey && sUser) {
-          // Student writes are strictly scoped atomically to ONLY their own progress/bookmarks/profile/reports!
+          // Student writes are strictly scoped atomically (0 KB pre-fetch + 0 global broadcast storm!)
           const myChecks = {};
           Object.entries(finalPayload.dailyPlanChecks || {}).forEach(([ck, cv]) => {
             if (ck.startsWith(`${sKey}__`)) myChecks[ck] = cv;
           });
-          const remoteRepIds = new Set((serverSnapshot?.questionReports || []).map((r) => r.id));
-          const newStudentReport = (payload.questionReports || []).find((r) => r.byKey === sKey && !remoteRepIds.has(r.id)) || null;
-          const { data: rpcRes, error: rpcErr } = await supabase.rpc('kh_v5_student_patch', {
-            p_user_key: sKey,
-            p_pw_hash: authPwHash,
-            p_user_patch: sUser,
-            p_lesson_progress: finalPayload.lessonProgress?.[sKey] || null,
-            p_bookmarks: finalPayload.bookmarks?.[sKey] || null,
-            p_daily_checks: Object.keys(myChecks).length ? myChecks : null,
-            p_report: newStudentReport
-          });
+          const newStudentReport = (payload.questionReports || []).find((r) => r.byKey === sKey && r.id && !_sentReportIds.has(r.id)) || null;
+          let { data: rpcRes, error: rpcErr } = await withTimeout(
+            supabase.rpc('kh_v5_student_patch', {
+              p_user_key: sKey,
+              p_pw_hash: authPwHash,
+              p_user_patch: sUser,
+              p_lesson_progress: finalPayload.lessonProgress?.[sKey] || null,
+              p_bookmarks: finalPayload.bookmarks?.[sKey] || null,
+              p_daily_checks: Object.keys(myChecks).length ? myChecks : null,
+              p_report: newStudentReport
+            }),
+            20000,
+            'STUDENT_PATCH_TIMEOUT'
+          );
+          // Fallback ONLY if student just changed password and server still holds previous passwordHash
+          if ((rpcErr || !rpcRes?.ok) && !serverSnapshot) {
+            try {
+              const { data: latestRow } = await withTimeout(
+                supabase.from('app_state').select('data, rev').eq('id', 'main').maybeSingle(),
+                15000,
+                'AUTH_FALLBACK_TIMEOUT'
+              );
+              const srvPw = latestRow?.data?.users?.[sKey]?.passwordHash || '';
+              if (srvPw && srvPw !== authPwHash) {
+                const retryRpc = await withTimeout(
+                  supabase.rpc('kh_v5_student_patch', {
+                    p_user_key: sKey,
+                    p_pw_hash: srvPw,
+                    p_user_patch: sUser,
+                    p_lesson_progress: finalPayload.lessonProgress?.[sKey] || null,
+                    p_bookmarks: finalPayload.bookmarks?.[sKey] || null,
+                    p_daily_checks: Object.keys(myChecks).length ? myChecks : null,
+                    p_report: newStudentReport
+                  }),
+                  20000,
+                  'STUDENT_PATCH_RETRY_TIMEOUT'
+                );
+                rpcRes = retryRpc.data;
+                rpcErr = retryRpc.error;
+              }
+            } catch {}
+          }
           if (rpcErr || !rpcRes?.ok) error = rpcErr || new Error(rpcRes?.error || 'STUDENT_PATCH_FAILED');
-          else if (rpcRes.rev) rev = Number(rpcRes.rev);
+          else {
+            if (newStudentReport?.id) _sentReportIds.add(newStudentReport.id);
+            if (rpcRes.rev) rev = Number(rpcRes.rev);
+            // CRITICAL: NEVER broadcast state_rev for student personal patches (prevents 1,000-student thundering herd!)
+            shouldBroadcastRev = false;
+          }
         }
       } else {
         setKnownRev(rev);
-        let res1 = await supabase.from('app_state').upsert({
-          id: 'main',
-          data: finalPayload,
-          rev,
-          updated_at: new Date().toISOString()
-        });
+        let res1 = await withTimeout(
+          supabase.from('app_state').upsert({
+            id: 'main',
+            data: finalPayload,
+            rev,
+            updated_at: new Date().toISOString()
+          }),
+          25000,
+          'UPSERT_TIMEOUT'
+        );
         error = res1.error;
         if (error) {
           await new Promise((r) => setTimeout(r, 500));
-          const retry = await supabase.from('app_state').upsert({
-            id: 'main',
-            data: finalPayload,
-            rev: rev + 1,
-            updated_at: new Date().toISOString()
-          });
+          const retry = await withTimeout(
+            supabase.from('app_state').upsert({
+              id: 'main',
+              data: finalPayload,
+              rev: rev + 1,
+              updated_at: new Date().toISOString()
+            }),
+            25000,
+            'UPSERT_RETRY_TIMEOUT'
+          );
           error = retry.error;
         }
+        shouldBroadcastRev = isAdm;
       }
       if (!error) {
         setKnownRev(rev);
@@ -300,7 +372,7 @@ async function _flushPushQueue() {
       if (error) throw error;
       ok = true;
       _syncHoldUntil = Date.now() + 1500;
-      broadcastLiveSignal('state_rev', { rev });
+      if (shouldBroadcastRev) broadcastLiveSignal('state_rev', { rev });
       emitCloudSyncStatus('saved');
     } catch (err) {
       emitCloudSyncStatus('error');
