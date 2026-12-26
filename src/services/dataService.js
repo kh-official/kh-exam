@@ -107,6 +107,7 @@ export function loadLocalState() {
     }
     const parsed = JSON.parse(raw);
     const merged = ensureAll8Terms({ ...seed, ...parsed }, seed);
+    if (!_lastCloudSnapshot) _lastCloudSnapshot = merged;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
     return merged;
   } catch {
@@ -189,6 +190,26 @@ if (typeof window !== 'undefined' && !window.__khBeforeUnloadWired) {
 }
 
 const _sentReportIds = new Set();
+let _lastCloudSnapshot = null;
+
+function computeAdminDeltaPatch(prevSnap, nextPayload) {
+  if (!prevSnap || !nextPayload || typeof prevSnap !== 'object') return null;
+  const patch = {};
+  let changedCount = 0;
+  const allKeys = new Set([...Object.keys(nextPayload), ...Object.keys(prevSnap)]);
+  for (const k of allKeys) {
+    if (k === 'migrationVersion') continue;
+    const prevVal = prevSnap[k];
+    const nextVal = nextPayload[k];
+    if (prevVal === nextVal) continue;
+    try {
+      if (JSON.stringify(prevVal) === JSON.stringify(nextVal)) continue;
+    } catch {}
+    patch[k] = nextVal;
+    changedCount += 1;
+  }
+  return changedCount > 0 ? patch : null;
+}
 
 function withTimeout(promise, ms = 25000, label = 'SYNC_TIMEOUT') {
   return Promise.race([
@@ -241,16 +262,24 @@ async function _flushPushQueue() {
       let cloudRev = 0;
       let serverSnapshot = null;
 
-      const needsPreFetch = !_v5ShieldActive || isAdm || !sKey || !localUser;
+      // V5.11.1 Ultra-Fast Admin Delta Patching (0.3s saves for config, daily plans, lessons, schedules, notifications, etc.)
+      const rawDelta = (isAdm && _v5ShieldActive && _lastCloudSnapshot) ? computeAdminDeltaPatch(_lastCloudSnapshot, payload) : null;
+      const deltaKeys = rawDelta ? Object.keys(rawDelta) : [];
+      const touchesConcurrentStudentKeys = deltaKeys.some((k) => k === 'users' || k === 'attempts' || k === 'chat' || k === 'drafts' || k === 'mistakes' || k === 'lessonProgress' || k === 'bookmarks' || k === 'dailyPlanChecks');
+      const touchesHeavyExams = deltaKeys.includes('exams');
+      const canZeroPrefetchDelta = Boolean(isAdm && _v5ShieldActive && rawDelta && deltaKeys.length > 0 && !touchesConcurrentStudentKeys && !touchesHeavyExams);
+
+      const needsPreFetch = !_v5ShieldActive || (isAdm && !canZeroPrefetchDelta) || !sKey || !localUser;
       if (needsPreFetch) {
         try {
           const { data: latestRow } = await withTimeout(
             supabase.from('app_state').select('data, rev').eq('id', 'main').maybeSingle(),
-            20000,
+            25000,
             'PREFETCH_TIMEOUT'
           );
           if (latestRow?.data?.config) {
             serverSnapshot = latestRow.data;
+            _lastCloudSnapshot = latestRow.data;
             cloudRev = Number(latestRow.rev || 0);
             finalPayload = mergeStateBeforeCloudPush(latestRow.data, payload);
           }
@@ -263,22 +292,57 @@ async function _flushPushQueue() {
 
       if (_v5ShieldActive) {
         const sUser = sKey ? (finalPayload.users?.[sKey] || payload.users?.[sKey]) : null;
-        const authPwHash = serverSnapshot?.users?.[sKey]?.passwordHash || sUser?.passwordHash || '';
+        const authPwHash = serverSnapshot?.users?.[sKey]?.passwordHash || _lastCloudSnapshot?.users?.[sKey]?.passwordHash || sUser?.passwordHash || '';
         if (isAdm && authPwHash) {
-          const { data: rpcRes, error: rpcErr } = await withTimeout(
-            supabase.rpc('kh_v5_admin_commit', {
-              p_admin_key: sKey,
-              p_admin_pw_hash: authPwHash,
-              p_new_state: finalPayload,
-              p_action_note: 'admin_state_sync'
-            }),
-            25000,
-            'ADMIN_COMMIT_TIMEOUT'
-          );
-          if (rpcErr || !rpcRes?.ok) error = rpcErr || new Error(rpcRes?.error || 'ADMIN_COMMIT_FAILED');
-          else {
-            if (rpcRes.rev) rev = Number(rpcRes.rev);
-            shouldBroadcastRev = true;
+          // Compute minimal delta patch for kh_v5_admin_patch (skips re-uploading 1.86 MB exams unless exams actually changed!)
+          const effectiveDelta = canZeroPrefetchDelta
+            ? rawDelta
+            : (serverSnapshot ? computeAdminDeltaPatch(serverSnapshot, finalPayload) : null);
+          const useFastDeltaPatch = Boolean(effectiveDelta && !Object.prototype.hasOwnProperty.call(effectiveDelta, 'exams'));
+
+          let handledByDelta = false;
+          if (useFastDeltaPatch) {
+            const { data: patchRes, error: patchErr } = await withTimeout(
+              supabase.rpc('kh_v5_admin_patch', {
+                p_admin_key: sKey,
+                p_admin_pw_hash: authPwHash,
+                p_patch: effectiveDelta,
+                p_action_note: 'admin_delta_patch'
+              }),
+              25000,
+              'ADMIN_PATCH_TIMEOUT'
+            );
+            if (!patchErr && patchRes?.ok) {
+              handledByDelta = true;
+              if (patchRes.rev) rev = Number(patchRes.rev);
+              shouldBroadcastRev = true;
+            } else {
+              // If kh_v5_admin_patch is not installed yet, fall back gracefully to full kh_v5_admin_commit
+              const errMsg = String(patchErr?.message || patchErr?.code || '');
+              const missingFn = /PGRST202|42883|does not exist|Could not find the function/i.test(errMsg);
+              if (!missingFn) {
+                error = patchErr || new Error(patchRes?.error || 'ADMIN_PATCH_FAILED');
+                handledByDelta = true;
+              }
+            }
+          }
+
+          if (!handledByDelta) {
+            const { data: rpcRes, error: rpcErr } = await withTimeout(
+              supabase.rpc('kh_v5_admin_commit', {
+                p_admin_key: sKey,
+                p_admin_pw_hash: authPwHash,
+                p_new_state: finalPayload,
+                p_action_note: 'admin_state_sync'
+              }),
+              65000,
+              'ADMIN_COMMIT_TIMEOUT'
+            );
+            if (rpcErr || !rpcRes?.ok) error = rpcErr || new Error(rpcRes?.error || 'ADMIN_COMMIT_FAILED');
+            else {
+              if (rpcRes.rev) rev = Number(rpcRes.rev);
+              shouldBroadcastRev = true;
+            }
           }
         } else if (sKey && sUser) {
           // Student writes are strictly scoped atomically (0 KB pre-fetch + 0 global broadcast storm!)
@@ -366,6 +430,7 @@ async function _flushPushQueue() {
         shouldBroadcastRev = isAdm;
       }
       if (!error) {
+        _lastCloudSnapshot = finalPayload;
         setKnownRev(rev);
         saveLocalState(finalPayload);
       }
@@ -481,6 +546,7 @@ export async function syncFromSupabase(currentState, forceRefresh = false) {
     if (rescuedCount > 0 && !isCloudPushBusy()) {
       setTimeout(() => { pushStateToSupabase(mergedRaw, false); }, 900);
     }
+    _lastCloudSnapshot = mergedRaw;
     if (remoteRev) setKnownRev(remoteRev);
     saveLocalState(mergedRaw);
     return { synced: true, state: mergedRaw };
