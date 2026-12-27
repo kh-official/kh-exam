@@ -518,8 +518,21 @@ export async function syncFromSupabase(currentState, forceRefresh = false) {
         dmMsgs: mergeChatRoomMsgs(mergedRaw.chat?.dmMsgs, currentState.chat?.dmMsgs),
       };
     }
+    // V6.0 Cloud-Authoritative Attempts Sync:
+    // Supabase attempts are the single source of truth across all devices (prevents stale orphaned localStorage attempts on a tablet from inflating scores).
+    // Only merge local attempts that were explicitly tagged `_pendingSync: true` (and retry uploading them!).
     if (currentState?.attempts?.length) {
-      mergedRaw.attempts = unionById(mergedRaw.attempts, currentState.attempts, false);
+      const pendingLocalAtts = currentState.attempts.filter((a) => a && a._pendingSync === true);
+      if (pendingLocalAtts.length) {
+        const remoteAttIds = new Set((mergedRaw.attempts || []).map((a) => a.id));
+        const stillUnsynced = pendingLocalAtts.filter((a) => !remoteAttIds.has(a.id));
+        if (stillUnsynced.length) {
+          mergedRaw.attempts = unionById(mergedRaw.attempts, stillUnsynced, false);
+          stillUnsynced.forEach((a) => {
+            try { v5SubmitAttemptAtomic(a.userKey, { ...a, _pendingSync: undefined }, mergedRaw.mistakes?.[a.userKey] || null); } catch {}
+          });
+        }
+      }
     }
     // Auto-Rescue: if localStorage holds valid non-deleted student account(s) lost in an earlier overwrite, rescue them cleanly!
     let rescuedCount = 0;

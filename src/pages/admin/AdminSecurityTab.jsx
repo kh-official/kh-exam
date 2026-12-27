@@ -29,6 +29,7 @@ export default function AdminSecurityTab() {
   const [newKhPw, setNewKhPw] = useState('');
   const [newKhPw2, setNewKhPw2] = useState('');
   const [busyKey, setBusyKey] = useState('');
+  const [shownEmergCode, setShownEmergCode] = useState('');
 
   const [autoBackupDate, setAutoBackupDate] = useState(() => {
     try { return JSON.parse(localStorage.getItem('kh_exam_auto_backup_latest') || 'null')?.savedAt || ''; } catch { return ''; }
@@ -354,6 +355,39 @@ export default function AdminSecurityTab() {
               >
                 إيقاف مؤقت
               </button>
+            )}
+          </div>
+
+          {/* V6.0 DB-Hashed Emergency Recovery Code (Single Trusted Phone Only!) */}
+          <div className="pt-3 border-t border-slate-200 dark:border-[#213840] space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-black text-kh-gold">🔑 رمز الطوارئ المحفوظ في الداتابيز (لفك القفل إذا مسحت بيانات المتصفح على هاتفك)</span>
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${sec.emergencyCodeHash ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-200 dark:bg-[#192d35] text-slate-400'}`}>
+                {sec.emergencyCodeHash ? 'مفعّل ✓' : 'غير مُنشأ بعد'}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={busyKey === 'emerg'}
+              onClick={async () => {
+                setBusyKey('emerg');
+                try {
+                  const code = `KH-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+                  const h = await sha256(code);
+                  await updateSec({ emergencyCodeHash: h }, 'إنشاء رمز طوارئ مشفر في الداتابيز');
+                  setShownEmergCode(code);
+                  showToast('تم إنشاء وحفظ رمز الطوارئ في الداتابيز — احفظه في مكان آمن ✓', 'success');
+                } finally { setBusyKey(''); }
+              }}
+              className="px-4 py-2 rounded-xl bg-amber-500/20 text-kh-gold border border-amber-500/40 text-xs font-black"
+            >
+              {sec.emergencyCodeHash ? '🔄 توليد رمز طوارئ جديد' : '🔑 إنشاء رمز طوارئ محفوظ في الداتابيز'}
+            </button>
+            {shownEmergCode && (
+              <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs font-black text-emerald-300 flex items-center justify-between gap-2">
+                <span>رمز الطوارئ (احفظه الآن): <strong dir="ltr" className="font-mono text-white text-sm">{shownEmergCode}</strong></span>
+                <button type="button" onClick={() => { navigator.clipboard?.writeText(shownEmergCode); showToast('تم نسخ رمز الطوارئ ✓', 'info'); }} className="px-2.5 py-1 rounded-lg bg-emerald-500 text-[#0c171b]">نسخ</button>
+              </div>
             )}
           </div>
         </div>

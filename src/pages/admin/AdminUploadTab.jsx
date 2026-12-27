@@ -28,6 +28,7 @@ export default function AdminUploadTab() {
   const [maxAttempts, setMaxAttempts] = useState(0);
   const [ownerKey, setOwnerKey] = useState('kh');
   const [isPrivateMaster, setIsPrivateMaster] = useState(false);
+  const [disableShuffle, setDisableShuffle] = useState(false);
   const [publishNow, setPublishNow] = useState(false);
   const [pubDate, setPubDate] = useState('');
   const [pubTime, setPubTime] = useState('20:00');
@@ -57,7 +58,7 @@ export default function AdminUploadTab() {
   const applySmartExamDetect = (rawName, rawText) => {
     let parsed = null;
     try { parsed = JSON.parse(rawText); } catch {}
-    const info = detectSubjectAndChapter(rawName, scopedSubjects, parsed);
+    const info = detectSubjectAndChapter(rawName, scopedSubjects, parsed, subId);
     if (info.subjectId) setSubId(info.subjectId);
     if (info.category === 'exam') {
       setCategory('exam');
@@ -147,6 +148,7 @@ export default function AdminUploadTab() {
         durationMin: computedDuration,
         maxAttempts: Number(maxAttempts) || 0,
         isPrivateMaster: privFlag,
+        disableShuffle: Boolean(disableShuffle),
         allowSubAdminPublish: false,
         published: isSuperAdmin ? publishNow : false,
         publishAt: isSuperAdmin ? buildPublishAt() : '',
@@ -185,7 +187,9 @@ export default function AdminUploadTab() {
         id: i + 1, topic: q.topic || 'عام', q: q.q || q.question || q.text || '',
         options: Array.isArray(q.options) ? q.options : ['صواب', 'خطأ'],
         correct: typeof q.correct === 'number' ? q.correct : (typeof q.answer === 'number' ? q.answer : 0),
-        explanation: q.explanation || q.note || ''
+        explanation: q.explanation || q.note || '',
+        ...(q.groupId ? { groupId: String(q.groupId) } : {}),
+        ...(q.passage || q.caseText ? { passage: String(q.passage || q.caseText) } : {})
       }));
       saveExamObj(normQs, title.trim() || parsed.title || 'امتحان مستورد');
     } catch { showToast('صيغة JSON غير صحيحة — راجع الأقواس والفواصل', 'error'); }
@@ -308,6 +312,12 @@ export default function AdminUploadTab() {
             </select>
           </div>
         )}
+        <div className="flex items-end">
+          <label className="w-full flex items-center gap-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs font-extrabold cursor-pointer">
+            <input type="checkbox" checked={disableShuffle} onChange={(e) => setDisableShuffle(e.target.checked)} />
+            <span>🔒 تثبيت ترتيب الأسئلة (بدون خلط)</span>
+          </label>
+        </div>
         <div className="flex items-end">
           {isSuperAdmin ? (
             <label className={`w-full flex items-center gap-2 p-2.5 rounded-xl text-xs font-extrabold cursor-pointer border ${isPrivateMaster ? 'bg-violet-500/15 border-violet-500/40 text-violet-200' : 'bg-emerald-500/10 border-emerald-500/30'}`}>

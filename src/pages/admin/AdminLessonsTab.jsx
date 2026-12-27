@@ -5,7 +5,7 @@ import { Plus, Trash2, Eye, FolderOpen, FileUp, Pencil } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import Modal from '../../components/common/Modal';
 import { uid } from '../../utils/crypto';
-import { detectSubjectAndChapter, subjectSlugFromName } from '../../utils/smartDetect';
+import { detectSubjectAndChapter, subjectSlugFromName, sortByAcademicOrder } from '../../utils/smartDetect';
 
 export default function AdminLessonsTab() {
   const { state, updateState, currentUser, currentUserKey, isSuperAdmin, activeTerm, activeTermSubjects, addNotification, showToast, openLesson } = useApp();
@@ -442,7 +442,7 @@ export default function AdminLessonsTab() {
       ) : (() => {
         const sub = scopedSubjects.find((s) => s.id === selectedSubId);
         const subLes = termLessons.filter((l) => l.subjectId === selectedSubId);
-        const shown = chapFilter === 'all' ? subLes : subLes.filter((l) => l.chapterId === chapFilter);
+        const shown = sortByAcademicOrder(chapFilter === 'all' ? subLes : subLes.filter((l) => l.chapterId === chapFilter), sub?.chapters || []);
         return (
           <div className="space-y-4">
             <div className="flex items-center gap-2.5">

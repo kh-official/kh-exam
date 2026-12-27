@@ -10,6 +10,20 @@ export function getEgyptianGrade(pct) {
   return { label: 'يحتاج مراجعة', cls: 'bg-rose-500/20 text-rose-400 border border-rose-500/35' };
 }
 
+/**
+ * Official Grading Scale for Misr Higher Institute for Commerce & Computers in Mansoura (MET)
+ */
+export function getMetOfficialGrade(score) {
+  const n = Number(score);
+  if (!Number.isFinite(n)) return { label: 'غير مسجل', passed: true, cls: 'bg-slate-200 dark:bg-[#192d35] text-slate-400' };
+  if (n >= 85) return { label: 'امتياز', passed: true, cls: 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/35' };
+  if (n >= 75) return { label: 'جيد جداً', passed: true, cls: 'bg-kh-accent/20 text-kh-accent border border-kh-accent/35' };
+  if (n >= 65) return { label: 'جيد', passed: true, cls: 'bg-sky-500/20 text-sky-400 border border-sky-500/35' };
+  if (n >= 50) return { label: 'مقبول', passed: true, cls: 'bg-amber-500/20 text-kh-gold border border-amber-500/35' };
+  if (n >= 35) return { label: 'ضعيف (راسب)', passed: false, cls: 'bg-rose-500/20 text-rose-400 border border-rose-500/40' };
+  return { label: 'ضعيف جداً (راسب)', passed: false, cls: 'bg-rose-600/25 text-rose-300 border border-rose-500/50' };
+}
+
 export function getRankBadge(points) {
   if (points >= 1000) return { title: 'أسطورة الدفعة 👑', cls: 'bg-amber-500/20 text-kh-gold border border-amber-400/40' };
   if (points >= 500) return { title: 'متفوق ذهبي ⭐', cls: 'bg-emerald-500/20 text-emerald-400 border border-emerald-400/40' };
@@ -27,11 +41,14 @@ export function getAttemptTime(att) {
  * First-Attempt-Only Leaderboard Engine (V2.7+ Fairness Rule)
  * Counts ONLY each student's earliest attempt per exam; excludes admins; scopes to active term.
  */
-export function computeFirstAttemptLeaderboard({ attempts, users, exams, activeTermSubjectIds, subjectId = 'all' }) {
+export function computeFirstAttemptLeaderboard({ attempts, users, exams, qaSandboxUsers = [], activeTermSubjectIds, subjectId = 'all' }) {
   const privateExamIds = new Set((exams || []).filter((e) => e?.isPrivateMaster).map((e) => e.id));
+  const sandboxSet = new Set((qaSandboxUsers || []).map((k) => String(k).toLowerCase()));
   const byUser = {};
   (attempts || []).forEach((att) => {
     if (!att || !att.userKey || !att.examId) return;
+    // V6.0 QA Sandbox Isolation Rule: Designated test accounts NEVER enter real Leaderboard
+    if (att.isTestMode || sandboxSet.has(String(att.userKey).toLowerCase())) return;
     // V5.8 Private Master Rule: Exclude personal KH study exams from Leaderboard points
     if (att.isPrivateMaster || privateExamIds.has(att.examId)) return;
     // V5.3 Fairness Rule: Count ONLY Simulation mode ('exam') attempts (exclude instant-correction 'study' mode)

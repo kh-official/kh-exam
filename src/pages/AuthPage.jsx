@@ -30,6 +30,7 @@ export default function AuthPage() {
   const [showFPw, setShowFPw] = useState(false);
   const [pinPromptUser, setPinPromptUser] = useState(null);
   const [pinInput, setPinInput] = useState('');
+  const [emergInput, setEmergInput] = useState('');
   const [subBioUser, setSubBioUser] = useState(null);
   const [khBioUser, setKhBioUser] = useState(null);
   const [remoteWait, setRemoteWait] = useState(null);
@@ -537,6 +538,57 @@ export default function AuthPage() {
               افتح المنصة من هاتفك واضغط <strong className="text-emerald-400">«موافقة والسماح بالدخول»</strong> ليتم فتح لوحة التحكم هنا تلقائياً...
             </p>
             <div className="text-[11px] font-black text-kh-accent">⏳ جاري التحقق من الموافقة تلقائياً كل ثانيتين...</div>
+
+            {/* V6.0 Emergency Bypass Code & Passkey inside Remote Approval Modal */}
+            {state.config?.adminSecurity?.emergencyCodeHash && (
+              <form
+                onSubmit={async (ev) => {
+                  ev.preventDefault();
+                  const h = await sha256(emergInput.trim());
+                  if (h !== state.config?.adminSecurity?.emergencyCodeHash) {
+                    return showToast('رمز الطوارئ غير صحيح', 'error');
+                  }
+                  const t = remoteWait;
+                  setRemoteWait(null);
+                  setEmergInput('');
+                  updateState((prev) => ({
+                    ...prev,
+                    config: { ...prev.config, adminSecurity: { ...(prev.config?.adminSecurity || {}), pendingApproval: null } }
+                  }), { immediate: true });
+                  logKhAttemptGlobal('success', 'دخول طوارئ برمز الطوارئ المحفوظ في الداتابيز');
+                  showToast('تم التحقق برمز الطوارئ — أهلاً بك في KH EXAM ✓', 'success');
+                  login(t.key, t.usersMap);
+                }}
+                className="pt-3 border-t border-slate-200 dark:border-[#213840] space-y-2 text-right"
+              >
+                <div className="text-[11px] font-black text-kh-gold">🔑 مسحت بيانات الهاتف الموثوق؟ ادخل برمز الطوارئ:</div>
+                <div className="flex gap-2">
+                  <input value={emergInput} onChange={(e) => setEmergInput(e.target.value)} dir="ltr" placeholder="KH-XXXX-1234" className="flex-1 px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-amber-500/40 font-mono text-xs font-bold" />
+                  <button type="submit" className="px-4 py-2 rounded-xl bg-kh-gold text-[#0c171b] font-black shrink-0">دخول ✓</button>
+                </div>
+              </form>
+            )}
+
+            {typeof localStorage !== 'undefined' && localStorage.getItem('kh_admin_bio_id') && (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await verifyWebAuthnBiometric(localStorage.getItem('kh_admin_bio_id'));
+                    const t = remoteWait;
+                    setRemoteWait(null);
+                    logKhAttemptGlobal('success', 'دخول فوري بالبصمة (Passkey)');
+                    showToast('تم التحقق بالبصمة بنجاح ✓', 'success');
+                    login(t.key, t.usersMap);
+                  } catch {
+                    showToast('تعذر التحقق بالبصمة على هذا الجهاز', 'warning');
+                  }
+                }}
+                className="w-full py-2.5 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 font-black inline-flex items-center justify-center gap-1.5"
+              >
+                <Fingerprint className="w-4 h-4" /><span>👆 الدخول بالبصمة (Passkey)</span>
+              </button>
+            )}
           </div>
         )}
       </Modal>

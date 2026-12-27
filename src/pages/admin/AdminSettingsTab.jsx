@@ -32,6 +32,35 @@ export default function AdminSettingsTab() {
   const [waAdmin, setWaAdmin] = useState(state.config?.whatsappAdminUrl || '');
   const [khStudyKey, setKhStudyKey] = useState(state.config?.khPersonalStudyUserKey || '');
   const [khStudySearch, setKhStudySearch] = useState('');
+  const [qaSearch, setQaSearch] = useState('');
+  const qaSandboxUsers = Array.isArray(state.config?.qaSandboxUsers) ? state.config.qaSandboxUsers : [];
+  const lecturesEnded = Boolean(state.config?.lecturesEnded);
+
+  const toggleQaSandboxUser = (uKey) => {
+    if (!isSuperAdmin || !uKey) return;
+    const low = String(uKey).toLowerCase();
+    const exists = qaSandboxUsers.map((k) => String(k).toLowerCase()).includes(low);
+    const next = exists
+      ? qaSandboxUsers.filter((k) => String(k).toLowerCase() !== low)
+      : [...qaSandboxUsers, uKey];
+    updateState((prev) => ({
+      ...prev,
+      config: { ...prev.config, qaSandboxUsers: next }
+    }), { immediate: true });
+    broadcastLiveSignal('config_patch', { qaSandboxUsers: next });
+    showToast(exists ? 'تمت إزالة الحساب من قائمة التجربة المعزولة' : '🧪 تمت إضافة الحساب إلى حسابات التجربة المعزولة (مستثنى من الصيانة ومعزول عن المراكز) ✓', 'success');
+  };
+
+  const toggleLecturesEnded = () => {
+    if (!isSuperAdmin) return;
+    const nextVal = !lecturesEnded;
+    updateState((prev) => ({
+      ...prev,
+      config: { ...prev.config, lecturesEnded: nextVal }
+    }), { immediate: true });
+    broadcastLiveSignal('config_patch', { lecturesEnded: nextVal });
+    showToast(nextVal ? '📌 تم تفعيل وضع انتهاء المحاضرات (فترة الامتحانات) في الجدول الموحد ✓' : '🏫 تم إعادة عرض جدول المحاضرات والسكاشن الأسبوعي ✓', 'success');
+  };
 
   const studentAccounts = Object.values(state.users || {})
     .filter((u) => u && u.role === 'student')
@@ -215,6 +244,45 @@ export default function AdminSettingsTab() {
           <button type="button" onClick={saveKhStudyAccount} className="px-5 py-2 rounded-xl bg-violet-500 hover:bg-violet-600 text-white text-xs font-black transition">
             حفظ حساب المذاكرة الشخصي ✓
           </button>
+        </div>
+      )}
+
+      {/* V6.0: QA Sandbox Accounts + Unified Schedule Phase Switch (Super Admin Only) */}
+      {isSuperAdmin && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="glass-card rounded-3xl p-5 border border-emerald-500/35 bg-emerald-500/5 space-y-3">
+            <div className="font-black text-sm text-emerald-400">🧪 حسابات التجربة المعزولة (QA Sandbox)</div>
+            <p className="text-[11px] font-bold text-slate-400">
+              اختر 2–3 حسابات تجريبية: تتجاوز وضع الصيانة تلقائياً، ومعزولة 100% عن لوحة المراكز (`Top 10`) والإحصائيات وأصعب الأسئلة.
+            </p>
+            <input value={qaSearch} onChange={(e) => setQaSearch(e.target.value)} placeholder="🔍 ابحث عن حساب لإضافته أو إزالته..." className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-bold" />
+            <div className="max-h-36 overflow-y-auto custom-scroll space-y-1">
+              {Object.values(state.users || {})
+                .filter((u) => u && u.role !== 'super_admin' && (!qaSearch.trim() || (u.fullName || '').toLowerCase().includes(qaSearch.trim().toLowerCase()) || (u.username || '').toLowerCase().includes(qaSearch.trim().toLowerCase())))
+                .slice(0, 20)
+                .map((u) => {
+                  const picked = qaSandboxUsers.map((k) => String(k).toLowerCase()).includes(String(u.userKey).toLowerCase());
+                  return (
+                    <button key={u.userKey} type="button" onClick={() => toggleQaSandboxUser(u.userKey)} className={`w-full text-right px-3 py-1.5 rounded-xl text-xs font-bold flex items-center justify-between border ${picked ? 'bg-emerald-500/20 border-emerald-500/45 text-emerald-300' : 'bg-slate-50 dark:bg-[#0d181c] border-transparent text-slate-300'}`}>
+                      <span>{u.fullName} (@{u.username})</span>
+                      <span>{picked ? '🧪 تجريبي ✓' : '+ إضافة'}</span>
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+
+          <div className="glass-card rounded-3xl p-5 border border-amber-500/35 bg-amber-500/5 flex flex-col justify-between gap-3">
+            <div className="space-y-1.5">
+              <div className="font-black text-sm text-kh-gold">📌 مرحلة الجدول الموحد للطلاب (المحاضرات ⇄ الامتحانات)</div>
+              <p className="text-[11px] font-bold text-slate-400">
+                عند انتهاء المحاضرات وبداية امتحانات العملي/الفاينل/التخلفات، فعّل هذا الزر ليظهر شريط «انتهت المحاضرات» وتُعرض مواعيد الامتحانات والتخلفات مباشرة في الجدول الموحد.
+              </p>
+            </div>
+            <button type="button" onClick={toggleLecturesEnded} className={`w-full py-2.5 rounded-xl text-xs font-black transition ${lecturesEnded ? 'bg-amber-500 text-[#0c171b]' : 'bg-slate-200 dark:bg-[#192d35] text-slate-200'}`}>
+              {lecturesEnded ? '📌 الحالة الحالية: انتهت المحاضرات (فترة الامتحانات)' : '🏫 الحالة الحالية: المحاضرات شغالة (انقر لإنهائها)'}
+            </button>
+          </div>
         </div>
       )}
 

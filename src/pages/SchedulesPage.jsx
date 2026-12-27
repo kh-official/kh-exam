@@ -14,7 +14,7 @@ const WEEK_ORDER = [6, 0, 1, 2, 3, 4, 5];
 
 export default function SchedulesPage() {
   const { state, currentUser, activeTerm, openSubject, setView } = useApp();
-  const [mainTab, setMainTab] = useState('lectures'); // lectures | exams | agenda
+  const [mainTab, setMainTab] = useState('unified'); // unified | lectures | exams | agenda
   const [examTypeTab, setExamTypeTab] = useState('all');
   const [weekMode, setWeekMode] = useState('current'); // current | next
 
@@ -35,9 +35,16 @@ export default function SchedulesPage() {
     .filter((l) => l.termId === activeTerm?.id && (l.entryType === 'makeup' || l.entryType === 'extra') && l.targetWeekStart === nextSat)
     .filter((l) => isLectureVisibleForStudent(l, currentUser, activeTerm?.id)).length;
 
+  const studentCarryoverSet = new Set(currentUser?.carryoverSubjects || []);
+  const lecturesEndedNow = Boolean(state.config?.lecturesEnded);
   const visibleTermExamSchedulesAll = (state.examSchedules || [])
     .filter((s) => s.termId === activeTerm?.id)
-    .filter((s) => isExamScheduleVisibleForStudent(s, currentUser, activeTerm?.id));
+    .filter((s) => isExamScheduleVisibleForStudent(s, currentUser, activeTerm?.id))
+    .filter((s) => {
+      const isCarry = s.scheduleType === 'makeup' || s.scheduleType === 'carryover' || /تخلفات/.test(String(s.title || s.notes || ''));
+      if (!isCarry || currentUser?.role !== 'student') return true;
+      return studentCarryoverSet.has(s.subjectId);
+    });
   const upcomingAllExamsCount = visibleTermExamSchedulesAll.filter((s) => {
     const dLeft = daysUntilDate(s.examDate);
     return dLeft === null || dLeft >= 0;
@@ -72,7 +79,10 @@ export default function SchedulesPage() {
           </p>
         </div>
 
-        <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#213840]">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#213840]">
+          <button type="button" onClick={() => setMainTab('unified')} className={`px-3 py-2 rounded-xl text-xs font-black transition ${mainTab === 'unified' ? 'bg-emerald-400 text-[#0c171b]' : 'text-slate-400'}`}>
+            ✨ الجدول الموحد
+          </button>
           <button type="button" onClick={() => setMainTab('lectures')} className={`px-3 py-2 rounded-xl text-xs font-black transition ${mainTab === 'lectures' ? 'bg-kh-accent text-[#0c171b]' : 'text-slate-400'}`}>
             🏫 المحاضرات
           </button>
@@ -86,6 +96,124 @@ export default function SchedulesPage() {
       </div>
 
       <ExamCountdownBanner onOpenSchedule={() => setMainTab('exams')} />
+
+      {/* V6.0 Unified Master Student Schedule */}
+      {mainTab === 'unified' && (
+        <div className="space-y-4">
+          {lecturesEndedNow && (
+            <div className="glass-card rounded-2xl p-4 border-2 border-amber-500/50 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs sm:text-sm font-black text-kh-gold">
+                📌 انتهت المحاضرات لهذا الترم — الجدول الآن يعرض مواعيد الامتحانات العملية والنهائية والتخلفات الخاصة بك
+              </div>
+              {ibnUrl && (
+                <a href={ibnUrl} target="_blank" rel="noopener noreferrer" className="px-3.5 py-1.5 rounded-xl bg-sky-500 text-white text-xs font-black inline-flex items-center gap-1">
+                  <ExternalLink className="w-3.5 h-3.5" /><span>نظام ابن الهيثم</span>
+                </a>
+              )}
+            </div>
+          )}
+
+          {!lecturesEndedNow && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button type="button" onClick={() => setWeekMode('current')} className={`px-3.5 py-2 rounded-xl text-xs font-black ${weekMode === 'current' ? 'bg-kh-accent text-[#0c171b]' : 'glass-card text-slate-400'}`}>الأسبوع الحالي ({formatWeekRangeAr(thisSat)})</button>
+                  <button type="button" onClick={() => setWeekMode('next')} className={`px-3.5 py-2 rounded-xl text-xs font-black ${weekMode === 'next' ? 'bg-orange-500 text-white' : 'glass-card text-slate-400'}`}>الأسبوع القادم ({formatWeekRangeAr(nextSat)})</button>
+                </div>
+                {currentUser?.role === 'student' && (
+                  <button type="button" onClick={() => setView('profile')} className="px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-kh-gold text-xs font-black inline-flex items-center gap-1.5">
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>{studentSel ? `مجموعة ${studentSel.group} • سكشن ${studentSel.section}` : 'حدد مجموعتك وسكشنك'}</span>
+                  </button>
+                )}
+              </div>
+
+              {WEEK_ORDER.map((dayIdx) => {
+                const dayIso = computeDateForDayInWeek(activeWeekSat, dayIdx);
+                const dayStatus = getAcademicDayStatus(dayIso, termAgenda);
+                const dayLecs = dayStatus.paused ? [] : termLectures.filter((l) => l.dayOfWeek === dayIdx).sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
+                const dayExams = visibleTermExamSchedulesAll.filter((s) => s.examDate === dayIso).sort((a, b) => (a.examTime || '').localeCompare(b.examTime || ''));
+                const isToday = weekMode === 'current' && todayDay === dayIdx;
+                if (!dayLecs.length && !dayExams.length && !dayStatus.paused) return null;
+                return (
+                  <div key={dayIdx} className={`glass-card rounded-2xl p-4 space-y-3 ${isToday ? 'border-2 border-kh-accent bg-kh-accent/5' : ''}`}>
+                    <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#213840] pb-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-black text-sm">{ARABIC_DAYS[dayIdx]}</span>
+                        <span className="text-[11px] font-latin text-slate-400">{dayIso}</span>
+                        {isToday && <span className="px-2 py-0.5 rounded-full bg-kh-accent text-[#0c171b] text-[10px] font-black">اليوم</span>}
+                      </div>
+                      <span className="text-[11px] font-black text-kh-accent">{dayLecs.length + dayExams.length} مواعيد</span>
+                    </div>
+                    <div className="space-y-2">
+                      {dayLecs.map((lec) => {
+                        const sub = state.subjects.find((s) => s.id === lec.subjectId);
+                        const pairedQuiz = dayExams.find((ex) => ex.subjectId === lec.subjectId && String(ex.scheduleType || '').startsWith('quiz'));
+                        return (
+                          <div key={lec.id} className="space-y-1.5">
+                            <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0d181c] border border-slate-200 dark:border-[#213840] flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <div className="flex items-center gap-2">
+                                <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${lec.sessionKind === 'section' ? 'bg-purple-500/20 text-purple-300' : 'bg-sky-500/20 text-sky-300'}`}>{lec.sessionKind === 'section' ? '🧪 سكشن' : '🎓 محاضرة'}</span>
+                                <span className="font-black">{sub?.name}</span>
+                              </div>
+                              <div className="text-[11px] font-bold text-kh-accent">{formatTime12h(lec.startTime)} - {formatTime12h(lec.endTime)} {lec.lectureHall ? `• ${lec.lectureHall}` : ''}</div>
+                            </div>
+                            {pairedQuiz && (
+                              <div className="mr-4 p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span className="font-black text-kh-gold">⚡ كويز مباشر بعد الحصة — {sub?.name} {pairedQuiz.notes ? `(${pairedQuiz.notes})` : ''}</span>
+                                <span className="text-[11px] font-bold text-amber-200">{pairedQuiz.examTime ? formatTime12h(pairedQuiz.examTime) : ''}</span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {dayExams.filter((ex) => !(String(ex.scheduleType || '').startsWith('quiz') && dayLecs.some((l) => l.subjectId === ex.subjectId))).map((ex) => {
+                        const sub = state.subjects.find((s) => s.id === ex.subjectId);
+                        return (
+                          <div key={ex.id} className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-black text-kh-gold">🗓️ {ex.title || sub?.name || 'امتحان رسمي'} {ex.notes ? `— ${ex.notes}` : ''}</span>
+                            <span className="text-[11px] font-bold text-amber-200">{ex.examTime ? formatTime12h(ex.examTime) : ''} {ex.hall ? `• ${ex.hall}` : ''}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {(() => {
+            const upcomingOfficial = visibleTermExamSchedulesAll
+              .filter((s) => { const d = daysUntilDate(s.examDate); return d === null || d >= 0; })
+              .sort((a, b) => (a.examDate || '').localeCompare(b.examDate || '') || (a.examTime || '').localeCompare(b.examTime || ''));
+            return upcomingOfficial.length > 0 ? (
+              <div className="glass-card rounded-2xl p-4 border border-kh-gold/35 space-y-2.5">
+                <div className="font-black text-sm text-kh-gold">🗓️ الامتحانات الرسمية القادمة (عملي • فاينل • كويزات • تخلفاتك)</div>
+                <div className="space-y-2">
+                  {upcomingOfficial.map((ex) => {
+                    const sub = state.subjects.find((s) => s.id === ex.subjectId);
+                    const dLeft = daysUntilDate(ex.examDate);
+                    return (
+                      <div key={ex.id} className="p-3 rounded-xl bg-slate-50 dark:bg-[#0d181c] border border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div>
+                          <div className="font-black">{ex.title || sub?.name} {(ex.scheduleType === 'makeup' || ex.scheduleType === 'carryover') ? <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">تخلفات</span> : null}</div>
+                          <div className="text-[11px] font-bold text-slate-400">{ex.examDate} {ex.examTime ? `• ${formatTime12h(ex.examTime)}` : ''} {ex.hall ? `• ${ex.hall}` : ''}</div>
+                        </div>
+                        {dLeft !== null && (
+                          <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-kh-gold font-black text-[11px]">
+                            {dLeft === 0 ? 'اليوم!' : `باقي ${dLeft} يوم`}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null;
+          })()}
+        </div>
+      )}
 
       {mainTab === 'lectures' && (
         <div className="space-y-4">

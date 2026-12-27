@@ -13,9 +13,10 @@ export default function ExamRunnerPage() {
   } = useApp();
 
   if (!activeExamSession) return null;
-  const { exam, mode, questions } = activeExamSession;
+  const { exam, mode, questions, isTestMode } = activeExamSession;
   const draftKey = `${currentUserKey}__${exam.id}`;
-  const savedDraft = state.drafts?.[draftKey];
+  const savedDraft = isTestMode ? null : state.drafts?.[draftKey];
+  const resolvedExamChapId = exam.chapterId || (Array.isArray(exam.chapters) && exam.chapters.length === 1 ? exam.chapters[0] : (exam.category === 'exam' ? '__comp__' : ''));
 
   const [answers, setAnswers] = useState(() => savedDraft?.answers || {});
   const [idx, setIdx] = useState(() => savedDraft?.currentIdx || 0);
@@ -39,7 +40,7 @@ export default function ExamRunnerPage() {
   }, [submittedResult, mode]);
 
   useEffect(() => {
-    if (submittedResult || !currentUserKey) return;
+    if (submittedResult || !currentUserKey || isTestMode) return;
     updateState((prev) => ({
       ...prev,
       drafts: {
@@ -70,7 +71,7 @@ export default function ExamRunnerPage() {
         topicStats[topic].correct += 1;
       } else {
         wrongQIds.push(origQi);
-        wrongQuestions.push({ qIdx: origQi, origIdx: origQi, examId: exam.id, subjectId: exam.subjectId || '', chapterId: exam.chapterId || '', q: q.q, options: q.options, correct: q.correct, explanation: q.explanation || '' });
+        wrongQuestions.push({ qIdx: origQi, origIdx: origQi, examId: exam.id, subjectId: exam.subjectId || '', chapterId: resolvedExamChapId, q: q.q, passage: q.passage || '', options: q.options, correct: q.correct, explanation: q.explanation || '' });
       }
     });
     const total = questions.length;
@@ -78,12 +79,16 @@ export default function ExamRunnerPage() {
     const att = {
       id: uid('att'), userKey: currentUserKey, username: currentUser?.username,
       fullName: currentUser?.fullName, studentId: currentUser?.studentId || '',
-      examId: exam.id, examTitle: exam.title, subjectId: exam.subjectId, chapterId: exam.chapterId || '', termId: exam.termId,
-      mode: mode || 'exam',
+      examId: exam.id, examTitle: exam.title, subjectId: exam.subjectId, chapterId: resolvedExamChapId, termId: exam.termId,
+      mode: mode || 'exam', isTestMode: Boolean(isTestMode),
       correct, total, pct, durationSec: Math.round((Date.now() - activeExamSession.startedAt) / 1000),
       wrongQIds, wrongQuestions, createdAt: new Date().toISOString()
     };
-    recordExamAttempt(att);
+    if (!isTestMode) {
+      recordExamAttempt(att);
+    } else {
+      showToast('🧪 وضع التجربة: تم عرض النتيجة بدون حفظها في السجل أو المراكز ✓', 'info');
+    }
     setSubmittedResult({ att, topicStats, wrongQuestions, finalAnswers: { ...finalAns } });
   };
 
@@ -95,7 +100,7 @@ export default function ExamRunnerPage() {
       const cur = prev.bookmarks?.[currentUserKey] || [];
       const next = exists
         ? cur.filter((b) => !(b.examId === exam.id && b.qIdx === origQi))
-        : [{ id: uid('bm'), examId: exam.id, examTitle: exam.title, subjectId: exam.subjectId || '', chapterId: exam.chapterId || '', qIdx: origQi, origIdx: origQi, q: q.q, options: q.options, correct: q.correct, explanation: q.explanation || '' }, ...cur];
+        : [{ id: uid('bm'), examId: exam.id, examTitle: exam.title, subjectId: exam.subjectId || '', chapterId: resolvedExamChapId, qIdx: origQi, origIdx: origQi, q: q.q, passage: q.passage || '', options: q.options, correct: q.correct, explanation: q.explanation || '' }, ...cur];
       return { ...prev, bookmarks: { ...(prev.bookmarks || {}), [currentUserKey]: next } };
     });
     showToast(exists ? 'تمت إزالة السؤال من المحفوظات' : 'تم حفظ السؤال للمراجعة لاحقاً 🔖', 'info');
@@ -325,6 +330,11 @@ export default function ExamRunnerPage() {
           <div className="lg:col-span-6 glass-card rounded-3xl p-6 text-center sm:text-right space-y-3">
             <div className="text-4xl font-black font-latin text-kh-accent">{att.pct}%</div>
             <div className="text-xl font-black">التقدير: <span className="text-kh-gold">{grade.label} ★</span></div>
+            {att.isTestMode && (
+              <div className="inline-block px-3 py-1 rounded-xl bg-violet-500/20 text-violet-300 border border-violet-500/40 text-xs font-black">
+                🧪 وضع التجربة (Sandbox) — لم تُسجّل هذه المحاولة في سجلك أو في المراكز
+              </div>
+            )}
             <div className="text-xs font-bold text-slate-400">
               الإجابات الصحيحة: {att.correct} من {att.total} • {att.mode === 'study' ? '📖 وضع المذاكرة (تدريب فوري — لا يُحتسب في الترتيب)' : '⚖️ وضع المحاكاة — يُحتسب في الترتيب المحاولة الأولى فقط'}
             </div>
@@ -386,6 +396,17 @@ export default function ExamRunnerPage() {
       <div className="relative glass-card rounded-3xl p-6 space-y-5 overflow-hidden">
         <Watermark />
         <div className="relative z-10 space-y-4">
+          {isTestMode && (
+            <div className="px-3 py-1.5 rounded-xl bg-violet-500/15 border border-violet-500/35 text-violet-300 text-[11px] font-black">
+              🧪 وضع التجربة مفعّل — الدرجة لن تُحفظ في سجلك أو المراكز
+            </div>
+          )}
+          {q?.passage && (
+            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/35 space-y-1.5">
+              <div className="text-[11px] font-black text-kh-gold">📋 بيانات التمرين / الحالة العملية المشتركة:</div>
+              <div className="text-xs sm:text-sm font-bold text-slate-200 leading-relaxed whitespace-pre-wrap">{q.passage}</div>
+            </div>
+          )}
           <div className="flex items-start justify-between gap-2">
             <h2 className="text-base sm:text-lg font-black leading-relaxed">{q?.q}</h2>
             <div className="flex items-center gap-1.5 shrink-0">

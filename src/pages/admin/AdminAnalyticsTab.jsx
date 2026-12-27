@@ -11,14 +11,17 @@ export default function AdminAnalyticsTab() {
     attempts: state.attempts,
     users: state.users,
     exams: state.exams,
+    qaSandboxUsers: state.config?.qaSandboxUsers || [],
     activeTermSubjectIds,
     subjectId: 'all'
-  }), [state.attempts, state.users, state.exams, activeTermSubjectIds]);
+  }), [state.attempts, state.users, state.exams, state.config?.qaSandboxUsers, activeTermSubjectIds]);
 
   const hardest = useMemo(() => {
     const missMap = {};
+    const sandboxSet = new Set((state.config?.qaSandboxUsers || []).map((k) => String(k).toLowerCase()));
     const examMap = Object.fromEntries((state.exams || []).map((e) => [e.id, e]));
     (state.attempts || []).forEach((att) => {
+      if (att.isTestMode || sandboxSet.has(String(att.userKey || '').toLowerCase())) return;
       const ex = examMap[att.examId];
       if (!ex || ex.termId !== activeTerm?.id || ex.isPrivateMaster) return;
       (att.wrongQIds || []).forEach((qIdx) => {

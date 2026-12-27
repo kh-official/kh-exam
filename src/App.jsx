@@ -136,7 +136,9 @@ export default function App() {
     : 0;
   const effectiveMaintOn = Boolean(state.config?.maintenanceMode) || isSchedMaintActive;
   const effectiveMaintLockSub = Boolean(state.config?.maintenanceLockSubAdmins) || Boolean(maintSched?.lockSubAdmins);
-  const isExemptFromMaint = Boolean(currentUser?.role === 'student' && currentUser?.userKey && Array.isArray(state.config?.maintenanceExemptUsers) && state.config.maintenanceExemptUsers.includes(String(currentUser.userKey).toLowerCase()));
+  const lowerCurKey = currentUser?.userKey ? String(currentUser.userKey).toLowerCase() : '';
+  const isQaSandboxUser = Boolean(lowerCurKey && Array.isArray(state.config?.qaSandboxUsers) && state.config.qaSandboxUsers.map((k) => String(k).toLowerCase()).includes(lowerCurKey));
+  const isExemptFromMaint = Boolean(isQaSandboxUser || (currentUser?.role === 'student' && lowerCurKey && Array.isArray(state.config?.maintenanceExemptUsers) && state.config.maintenanceExemptUsers.map((k) => String(k).toLowerCase()).includes(lowerCurKey)));
   const blockedByMaint = effectiveMaintOn && !isExemptFromMaint && (!isAdmin || (effectiveMaintLockSub && !isSuperAdmin));
 
   return (
@@ -151,6 +153,16 @@ export default function App() {
             <p className="text-xs font-bold text-slate-300 leading-relaxed">
               تم إيقاف وصول حسابك ({currentUser.fullName}) بواسطة إدارة منصة KH EXAM. يرجى التواصل مع الإدارة للمراجعة.
             </p>
+            {state.config?.whatsappAdminUrl && (
+              <a
+                href={state.config.whatsappAdminUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-black transition"
+              >
+                💬 التواصل مع الأدمن عبر واتساب
+              </a>
+            )}
             <button type="button" onClick={logout} className="w-full py-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-black">تسجيل الخروج</button>
           </div>
         </div>

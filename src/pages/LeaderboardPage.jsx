@@ -23,10 +23,11 @@ export default function LeaderboardPage() {
       attempts: state.attempts,
       users: state.users,
       exams: state.exams,
+      qaSandboxUsers: state.config?.qaSandboxUsers || [],
       activeTermSubjectIds,
       subjectId: subFilter
     });
-  }, [state.attempts, state.users, state.exams, activeTermSubjectIds, subFilter]);
+  }, [state.attempts, state.users, state.exams, state.config?.qaSandboxUsers, activeTermSubjectIds, subFilter]);
 
   const selSub = activeTermSubjects.find((s) => s.id === subFilter);
   const top1 = rows[0] || null;

@@ -4,6 +4,7 @@ import { useApp } from '../context/AppContext';
 import Modal from '../components/common/Modal';
 import { getAttemptTime, getEgyptianGrade } from '../utils/grading';
 import { maskFirstNameOnly } from '../utils/formatters';
+import { sortByAcademicOrder } from '../utils/smartDetect';
 
 export default function SubjectPage() {
   const {
@@ -12,7 +13,8 @@ export default function SubjectPage() {
   } = useApp();
 
   const [tab, setTab] = useState('study');
-  const [chapterFilter, setChapterFilter] = useState('all');
+  const [chapterFilter, setChapterFilter] = useState('');
+  const [testModeOn, setTestModeOn] = useState(false);
   const [top10Exam, setTop10Exam] = useState(null);
   const [flashcardsOpen, setFlashcardsOpen] = useState(false);
   const [fcIdx, setFcIdx] = useState(0);
@@ -21,21 +23,41 @@ export default function SubjectPage() {
   useEffect(() => { import('pdfjs-dist').catch(() => {}); }, []);
 
   const sub = state.subjects.find((s) => s.id === activeSubjectId);
+  const firstChapId = sub?.chapters?.[0]?.id || '';
+  useEffect(() => {
+    if (firstChapId) setChapterFilter(firstChapId);
+  }, [activeSubjectId, firstChapId]);
+
   if (!sub) return null;
 
   const chapters = sub.chapters || [];
+  const activeChapFilter = (chapterFilter && chapters.some((c) => c.id === chapterFilter)) ? chapterFilter : (chapters[0]?.id || '');
+  const lowerCurKey = String(currentUserKey || '').toLowerCase();
+  const canUseTestMode = Boolean(
+    isAdmin
+    || (state.config?.khPersonalStudyUserKey && String(state.config.khPersonalStudyUserKey).toLowerCase() === lowerCurKey)
+    || (Array.isArray(state.config?.qaSandboxUsers) && state.config.qaSandboxUsers.map((k) => String(k).toLowerCase()).includes(lowerCurKey))
+  );
   const allLessons = (state.lessons || []).filter((l) => l.subjectId === sub.id && l.published);
   const visibleExams = (state.exams || []).filter((e) => e.subjectId === sub.id && isExamVisibleToStudent(e));
   const chapterExams = visibleExams.filter((e) => e.category === 'chapter');
   const generalExams = visibleExams.filter((e) => e.category === 'exam');
 
   const canceledChapterIds = new Set(chapters.filter((c) => c.canceled).map((c) => c.id));
-  const selectedChapterObj = chapterFilter === 'all' ? null : chapters.find((c) => c.id === chapterFilter);
+  const selectedChapterObj = chapters.find((c) => c.id === activeChapFilter) || null;
   const isSelectedChapterCanceled = Boolean(selectedChapterObj?.canceled);
   const activeLessons = allLessons.filter((l) => !canceledChapterIds.has(l.chapterId));
   const activeChapterExams = chapterExams.filter((e) => !(e.chapters || []).some((cid) => canceledChapterIds.has(cid)));
-  const filteredLessons = isSelectedChapterCanceled ? [] : (chapterFilter === 'all' ? activeLessons : activeLessons.filter((l) => l.chapterId === chapterFilter));
-  const filteredExams = isSelectedChapterCanceled ? [] : (tab === 'exams' ? generalExams : (chapterFilter === 'all' ? activeChapterExams : activeChapterExams.filter((e) => (e.chapters || []).includes(chapterFilter))));
+  const filteredLessons = isSelectedChapterCanceled ? [] : sortByAcademicOrder(
+    activeChapFilter ? activeLessons.filter((l) => l.chapterId === activeChapFilter) : activeLessons,
+    chapters
+  );
+  const filteredExams = isSelectedChapterCanceled ? [] : sortByAcademicOrder(
+    tab === 'exams'
+      ? generalExams
+      : (activeChapFilter ? activeChapterExams.filter((e) => (e.chapters || []).includes(activeChapFilter)) : activeChapterExams),
+    chapters
+  );
   const isNewItem = (dt) => Boolean(dt && (Date.now() - new Date(dt).getTime() < 48 * 60 * 60 * 1000));
   const myAttempts = (state.attempts || []).filter((a) => a.userKey === currentUserKey && a.subjectId === sub.id);
 
@@ -68,8 +90,10 @@ export default function SubjectPage() {
   };
 
   const getTop10ForExam = (examId) => {
+    const sandboxSet = new Set((state.config?.qaSandboxUsers || []).map((k) => String(k).toLowerCase()));
     const firstByUser = {};
-    (state.attempts || []).filter((a) => a.examId === examId).forEach((a) => {
+    (state.attempts || []).filter((a) => a.examId === examId && a.mode !== 'study' && !a.isTestMode).forEach((a) => {
+      if (sandboxSet.has(String(a.userKey || '').toLowerCase())) return;
       const u = state.users[a.userKey];
       if (!u || u.role === 'super_admin' || u.role === 'sub_admin') return;
       if (!firstByUser[a.userKey] || getAttemptTime(a) <= getAttemptTime(firstByUser[a.userKey])) firstByUser[a.userKey] = a;
@@ -108,25 +132,44 @@ export default function SubjectPage() {
         </div>
       )}
 
+      {/* V6.0 Test/Sandbox Mode Toggle for KH Personal & QA Accounts */}
+      {canUseTestMode && (
+        <div className="glass-card rounded-2xl p-3 border border-violet-500/35 bg-violet-500/5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-black text-violet-300">🧪 وضع التجربة (Sandbox): جرّب الامتحان كطالب بدون حفظ المحاولة أو التأثير على درجتك الأولى أو المراكز</span>
+          <button
+            type="button"
+            onClick={() => setTestModeOn((v) => !v)}
+            className={`px-3.5 py-1.5 rounded-xl font-black transition ${testModeOn ? 'bg-violet-500 text-white' : 'bg-slate-200 dark:bg-[#192d35] text-slate-300'}`}
+          >
+            {testModeOn ? '🧪 وضع التجربة: مفعّل ✓' : 'تفعيل وضع التجربة'}
+          </button>
+        </div>
+      )}
+
       {/* 3 Primary Tabs */}
       <div className="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl glass-card max-w-xl">
-        <button type="button" onClick={() => { setTab('study'); setChapterFilter('all'); }} className={`py-2.5 px-2 rounded-xl text-xs font-black transition ${tab === 'study' ? 'bg-emerald-400 text-[#0c171b]' : 'text-slate-400'}`}>📚 الشرح ({allLessons.length})</button>
-        <button type="button" onClick={() => { setTab('chapters'); setChapterFilter('all'); }} className={`py-2.5 px-2 rounded-xl text-xs font-black transition ${tab === 'chapters' ? 'bg-kh-accent text-[#0c171b]' : 'text-slate-400'}`}>📝 امتحانات الفصول ({chapterExams.length})</button>
+        <button type="button" onClick={() => setTab('study')} className={`py-2.5 px-2 rounded-xl text-xs font-black transition ${tab === 'study' ? 'bg-emerald-400 text-[#0c171b]' : 'text-slate-400'}`}>📚 الشرح ({allLessons.length})</button>
+        <button type="button" onClick={() => setTab('chapters')} className={`py-2.5 px-2 rounded-xl text-xs font-black transition ${tab === 'chapters' ? 'bg-kh-accent text-[#0c171b]' : 'text-slate-400'}`}>📝 امتحانات الفصول ({chapterExams.length})</button>
         <button type="button" onClick={() => setTab('exams')} className={`py-2.5 px-2 rounded-xl text-xs font-black transition ${tab === 'exams' ? 'bg-kh-gold text-[#0c171b]' : 'text-slate-400'}`}>🏆 الشاملة ({generalExams.length})</button>
       </div>
 
-      {(tab === 'study' || tab === 'chapters') && (
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 custom-scroll">
-          <button type="button" onClick={() => setChapterFilter('all')} className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-black transition ${chapterFilter === 'all' ? 'bg-kh-accent text-[#0c171b]' : 'glass-card text-slate-400'}`}>كل الفصول ({tab === 'study' ? allLessons.length : chapterExams.length})</button>
-          {chapters.map((ch) => {
-            const cnt = tab === 'study' ? allLessons.filter((l) => l.chapterId === ch.id).length : chapterExams.filter((e) => (e.chapters || []).includes(ch.id)).length;
-            return (
-              <button key={ch.id} type="button" onClick={() => setChapterFilter(ch.id)} className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-black transition flex items-center gap-1.5 ${chapterFilter === ch.id ? (ch.canceled ? 'bg-rose-500 text-white' : 'bg-kh-accent text-[#0c171b]') : 'glass-card text-slate-400'}`}>
-                <span>{ch.name} ({cnt})</span>
-                {ch.canceled && <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">ملغي</span>}
-              </button>
-            );
-          })}
+      {/* V6.0 Chapter-First Selector (No cluttered "الكل" dump) */}
+      {(tab === 'study' || tab === 'chapters') && chapters.length > 0 && (
+        <div className="space-y-2">
+          <div className="text-xs font-black text-kh-accent">
+            📌 {tab === 'study' ? 'اختر الفصل الذي تريد مذاكرة شرحه:' : 'اختر الفصل الذي تريد الحل عليه:'}
+          </div>
+          <div className="flex items-center gap-2 overflow-x-auto pb-1 custom-scroll">
+            {chapters.map((ch) => {
+              const cnt = tab === 'study' ? allLessons.filter((l) => l.chapterId === ch.id).length : chapterExams.filter((e) => (e.chapters || []).includes(ch.id)).length;
+              return (
+                <button key={ch.id} type="button" onClick={() => setChapterFilter(ch.id)} className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-black transition flex items-center gap-1.5 ${activeChapFilter === ch.id ? (ch.canceled ? 'bg-rose-500 text-white' : 'bg-kh-accent text-[#0c171b]') : 'glass-card text-slate-400'}`}>
+                  <span>{ch.name} ({cnt})</span>
+                  {ch.canceled && <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">ملغي</span>}
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -178,7 +221,8 @@ export default function SubjectPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {filteredExams.map((ex) => {
               const blocker = getBlockingLesson(ex.id);
-              const exAtt = myAttempts.filter((a) => a.examId === ex.id);
+              // V6.0: Match Leaderboard rule — show first Simulation ('exam') attempt score
+              const exAtt = myAttempts.filter((a) => a.examId === ex.id && a.mode !== 'study' && !a.isTestMode);
               const firstPct = exAtt.length ? exAtt[exAtt.length - 1].pct : null;
               return (
                 <div key={ex.id} className="glass-card rounded-2xl p-5 flex flex-col justify-between gap-4">
@@ -196,8 +240,8 @@ export default function SubjectPage() {
                       <button type="button" onClick={() => openLesson(blocker.id)} className="flex-1 py-2.5 rounded-xl bg-amber-500/20 text-kh-gold text-xs font-black">📖 افتح الشرح المطلوب أولاً</button>
                     ) : (
                       <>
-                        <button type="button" onClick={() => startExam(ex, 'study')} className="flex-1 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black inline-flex items-center justify-center gap-1"><Play className="w-3.5 h-3.5" /><span>مذاكرة</span></button>
-                        <button type="button" onClick={() => startExam(ex, 'exam')} className="flex-1 py-2.5 rounded-xl bg-amber-500/15 text-kh-gold border border-amber-500/35 text-xs font-black">محاكاة</button>
+                        <button type="button" onClick={() => startExam(ex, 'study', null, true, null, testModeOn)} className="flex-1 py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black inline-flex items-center justify-center gap-1"><Play className="w-3.5 h-3.5" /><span>{testModeOn ? '🧪 مذاكرة تجريبية' : 'مذاكرة'}</span></button>
+                        <button type="button" onClick={() => startExam(ex, 'exam', null, true, null, testModeOn)} className="flex-1 py-2.5 rounded-xl bg-amber-500/15 text-kh-gold border border-amber-500/35 text-xs font-black">{testModeOn ? '🧪 محاكاة تجريبية' : 'محاكاة'}</button>
                       </>
                     )}
                     <button type="button" onClick={() => setTop10Exam(ex)} className="py-2.5 px-3 rounded-xl bg-amber-500/15 text-kh-gold text-xs font-black inline-flex items-center gap-1"><Trophy className="w-3.5 h-3.5" /><span>Top 10</span></button>

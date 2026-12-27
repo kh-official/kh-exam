@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { History, Target, Bookmark, Printer, KeyRound, Fingerprint, Eye, EyeOff, CheckCircle2, AlertCircle } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { formatArabicDate } from '../utils/formatters';
-import { getEgyptianGrade } from '../utils/grading';
+import { getEgyptianGrade, getMetOfficialGrade } from '../utils/grading';
+import { detectSubjectAndChapter } from '../utils/smartDetect';
 import { sha256, gen6DigitCode, validateFullName, checkPasswordStrength, registerWebAuthnBiometric } from '../utils/crypto';
 import { STUDENT_GROUP_OPTIONS, SECTION_NUMBERS } from '../utils/scheduleHelpers';
 
@@ -32,12 +33,23 @@ export default function ProfilePage() {
   });
   const enrichItem = (item) => {
     if (!item) return item;
-    if (item.subjectId && item.chapterId) return item;
     const ex = (item.examId && examById[item.examId])
       || (state.exams || []).find((e) => (!item.subjectId || e.subjectId === item.subjectId) && (e.questions || []).some((q) => q.q === item.q));
-    if (!ex) return item;
-    const resolvedChap = item.chapterId || ex.chapterId || lessonChapterByExamId[ex.id] || '';
-    return { ...item, examId: item.examId || ex.id, subjectId: item.subjectId || ex.subjectId || '', chapterId: resolvedChap };
+    const subId = item.subjectId || ex?.subjectId || '';
+    let resolvedChap = item.chapterId || '';
+    if (!resolvedChap && ex) {
+      if (ex.chapterId) resolvedChap = ex.chapterId;
+      else if (Array.isArray(ex.chapters) && ex.chapters.length === 1) resolvedChap = ex.chapters[0];
+      else if (lessonChapterByExamId[ex.id]) resolvedChap = lessonChapterByExamId[ex.id];
+      else if (ex.category === 'exam' || (Array.isArray(ex.chapters) && ex.chapters.length > 1)) resolvedChap = '__comp__';
+    }
+    if (!resolvedChap && (item.examTitle || ex?.title)) {
+      const det = detectSubjectAndChapter(item.examTitle || ex?.title || '', state.subjects || [], null, subId);
+      if (det.chapterId) resolvedChap = det.chapterId;
+      else if (det.category === 'exam') resolvedChap = '__comp__';
+    }
+    if (!resolvedChap) resolvedChap = '__comp__';
+    return { ...item, examId: item.examId || ex?.id || '', subjectId: subId, chapterId: resolvedChap };
   };
   const myMistakes = (state.mistakes?.[currentUserKey] || []).map(enrichItem);
   const myBookmarks = (state.bookmarks?.[currentUserKey] || []).map(enrichItem);
@@ -208,6 +220,81 @@ export default function ProfilePage() {
         </div>
       )}
 
+      {/* V6.0 Official MET Mansoura Grades & Carryover (تخلفات) Tracker */}
+      {currentUser?.role === 'student' && activeTerm && (() => {
+        const termSubs = (state.subjects || []).filter((s) => s.termId === activeTerm.id && (!activeTerm.hasTracks || !s.track || s.track === 'all' || s.track === (currentUser.track || 'accounting')));
+        const allGrades = currentUser.academicGrades || {};
+        const saveGrade = (subId, rawVal) => {
+          const trimmed = String(rawVal).trim();
+          const nextGrades = { ...allGrades };
+          if (trimmed === '') delete nextGrades[subId];
+          else nextGrades[subId] = Math.max(0, Math.min(100, Number(trimmed) || 0));
+          const carryoverIds = Object.entries(nextGrades).filter(([, sc]) => Number(sc) < 50).map(([sid]) => sid);
+          updateState((p) => ({
+            ...p,
+            users: {
+              ...p.users,
+              [currentUserKey]: {
+                ...p.users[currentUserKey],
+                academicGrades: nextGrades,
+                carryoverSubjects: carryoverIds
+              }
+            }
+          }));
+        };
+        const enteredEntries = Object.entries(allGrades).filter(([, sc]) => Number.isFinite(Number(sc)));
+        const failedIds = enteredEntries.filter(([, sc]) => Number(sc) < 50).map(([sid]) => sid);
+        const avgScore = enteredEntries.length ? Math.round(enteredEntries.reduce((acc, [, sc]) => acc + Number(sc), 0) / enteredEntries.length) : null;
+        const avgMeta = avgScore !== null ? getMetOfficialGrade(avgScore) : null;
+        return (
+          <div className="glass-card rounded-2xl p-4 sm:p-5 border border-sky-500/35 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-black text-sm text-sky-300">🎓 سجل درجاتي وتقديراتي الرسمية (معهد مصر العالي للتجارة والحاسبات بالمنصورة)</div>
+                <div className="text-[11px] font-bold text-slate-400">سجّل درجتك من 100 في كل مادة بعد ظهور النتيجة لحساب تقديرك الرسمي ومواد التخلفات تلقائياً في جدولك.</div>
+              </div>
+              {avgMeta && (
+                <span className={`px-3 py-1 rounded-xl text-xs font-black ${avgMeta.cls}`}>
+                  المتوسط: {avgScore}% ({avgMeta.label})
+                </span>
+              )}
+            </div>
+            {failedIds.length >= 3 ? (
+              <div className="p-3 rounded-xl bg-rose-500/20 border border-rose-500/50 text-rose-300 text-xs font-black">
+                ⚠️ تنبيه لائحة المعهد: عدد مواد الرسوب المسجلة ({failedIds.length} مواد) — طبقاً للائحة المعهد، الرسوب في 3 مواد أو أكثر يُعد إعادة للسنة الدراسية.
+              </div>
+            ) : failedIds.length > 0 ? (
+              <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-kh-gold text-xs font-black">
+                📌 لديك {failedIds.length} {failedIds.length === 1 ? 'مادة تخلف' : 'مادتي تخلف'} — ستظهر لك مواعيد امتحانات التخلفات الخاصة بهذه المواد فقط تلقائياً في جدولك الموحد!
+              </div>
+            ) : null}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {termSubs.map((s) => {
+                const val = allGrades[s.id] !== undefined ? String(allGrades[s.id]) : '';
+                const g = val !== '' ? getMetOfficialGrade(val) : null;
+                return (
+                  <div key={s.id} className="p-3 rounded-xl bg-slate-50 dark:bg-[#0d181c] border border-slate-200 dark:border-[#213840] flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="font-black text-xs truncate">{s.name}</div>
+                      {g && <span className={`inline-block mt-1 px-2 py-0.5 rounded-md text-[10px] font-black ${g.cls}`}>{g.label}</span>}
+                    </div>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      value={val}
+                      onChange={(e) => saveGrade(s.id, e.target.value)}
+                      placeholder="/100"
+                      className="w-16 px-2 py-1.5 rounded-lg bg-white dark:bg-[#132329] border border-sky-500/35 text-center font-latin text-xs font-black"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Mistake Bank + Print Sheet & Bookmarks (V5.3 Subject + Chapter Filter) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="glass-card rounded-2xl p-4 border border-rose-500/30 space-y-3">
@@ -231,6 +318,10 @@ export default function ProfilePage() {
                     const cnt = myMistakes.filter((m) => m.subjectId === selectedMistakeSub.id && m.chapterId === ch.id).length;
                     return <option key={ch.id} value={ch.id}>{ch.name || ch.title || 'فصل'} ({cnt} سؤال)</option>;
                   })}
+                  {(() => {
+                    const compCnt = myMistakes.filter((m) => m.subjectId === selectedMistakeSub.id && m.chapterId === '__comp__').length;
+                    return compCnt > 0 ? <option value="__comp__">🏆 الشامل / عام ({compCnt} سؤال)</option> : null;
+                  })()}
                 </select>
               )}
             </div>
@@ -262,6 +353,10 @@ export default function ProfilePage() {
                     const cnt = myBookmarks.filter((b) => b.subjectId === selectedBmSub.id && b.chapterId === ch.id).length;
                     return <option key={ch.id} value={ch.id}>{ch.name || ch.title || 'فصل'} ({cnt} سؤال)</option>;
                   })}
+                  {(() => {
+                    const compCnt = myBookmarks.filter((b) => b.subjectId === selectedBmSub.id && b.chapterId === '__comp__').length;
+                    return compCnt > 0 ? <option value="__comp__">🏆 الشامل / عام ({compCnt} سؤال)</option> : null;
+                  })()}
                 </select>
               )}
             </div>

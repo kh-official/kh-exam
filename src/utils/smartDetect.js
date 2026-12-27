@@ -1,14 +1,47 @@
 /**
- * Smart Subject, Chapter & Title Auto-Detector (V5.10)
- * Detects subject, chapter, and clean Arabic title from JSON metadata, filenames, or GitHub PDF paths.
+ * Smart Subject, Chapter, Title Auto-Detector & Academic Order Sorter (V6.0)
+ * - Detects subject from filenames, JSON metadata, AND curriculum topic keywords.
+ * - Supports fallbackSubjectId so chapter always auto-selects even if subject isn't named.
+ * - Always prepends "امتحان " to exam titles when missing.
+ * - Provides sortByAcademicOrder() to sort lessons & exams ascending by Chapter (CH1..CH12) & Mabhath (M1..M6).
  */
 
 const SUBJECT_ALIASES = [
-  { keys: ['commercial_law', 'commercial', 'law', 'القانون التجاري', 'القانون', 'تجاري'], arHints: ['القانون التجاري', 'قانون تجاري', 'قانون'] },
-  { keys: ['cost_accounting', 'cost', 'accounting', 'محاسبة التكاليف', 'التكاليف', 'تكاليف'], arHints: ['محاسبة التكاليف', 'التكاليف', 'تكاليف'] },
-  { keys: ['marketing', 'mkt', 'التسويق', 'تسويق', 'مبادئ التسويق'], arHints: ['التسويق', 'مبادئ التسويق', 'إدارة التسويق'] },
-  { keys: ['microeconomics', 'micro', 'economics', 'econ', 'الاقتصاد الجزئي', 'الاقتصاد', 'اقتصاد'], arHints: ['الاقتصاد الجزئي', 'الاقتصاد', 'اقتصاد'] },
-  { keys: ['logistics_supply_chain', 'logistics', 'supply_chain', 'supply', 'اللوجستيات', 'لوجستيات', 'سلاسل الإمداد'], arHints: ['اللوجستيات', 'سلاسل الإمداد', 'لوجستيات'] }
+  {
+    keys: [
+      'commercial_law', 'commercial', 'law', 'القانون التجاري', 'القانون', 'تجاري',
+      'التاجر', 'الأعمال التجارية', 'الدفاتر التجارية', 'السجل التجاري', 'المحل التجاري', 'الشركات التجارية', 'الأوراق التجارية'
+    ],
+    arHints: ['القانون التجاري', 'قانون تجاري', 'قانون']
+  },
+  {
+    keys: [
+      'cost_accounting', 'cost', 'accounting', 'محاسبة التكاليف', 'التكاليف', 'تكاليف',
+      'الأوامر الإنتاجية', 'المراحل الإنتاجية', 'التكلفة المباشرة', 'التكلفة غير المباشرة', 'مراكز التكلفة', 'المقاولات', 'نقطة التعادل'
+    ],
+    arHints: ['محاسبة التكاليف', 'التكاليف', 'تكاليف']
+  },
+  {
+    keys: [
+      'marketing', 'mkt', 'التسويق', 'تسويق', 'مبادئ التسويق',
+      'المزيج التسويقي', 'التسعير', 'الترويج', 'سلوك المستهلك', 'بحوث التسويق', 'تجزئة السوق', 'دورة حياة المنتج'
+    ],
+    arHints: ['التسويق', 'مبادئ التسويق', 'إدارة التسويق']
+  },
+  {
+    keys: [
+      'microeconomics', 'micro', 'economics', 'econ', 'الاقتصاد الجزئي', 'الاقتصاد', 'اقتصاد',
+      'العرض والطلب', 'المرونة', 'المنفعة الحدية', 'توازن المستهلك', 'دالة الإنتاج', 'المنافسة الكاملة', 'الاحتكار', 'منحنيات السواء'
+    ],
+    arHints: ['الاقتصاد الجزئي', 'الاقتصاد', 'اقتصاد']
+  },
+  {
+    keys: [
+      'logistics_supply_chain', 'logistics', 'supply_chain', 'supply', 'اللوجستيات', 'لوجستيات', 'سلاسل الإمداد',
+      'التخزين', 'إدارة المخزون', 'النقل', 'المشتريات', 'سلسلة التوريد', 'خدمة العملاء اللوجستية', 'التوزيع المادي'
+    ],
+    arHints: ['اللوجستيات', 'سلاسل الإمداد', 'لوجستيات']
+  }
 ];
 
 const AR_ORDINALS = [
@@ -43,19 +76,17 @@ function matchSubject(haystack, subjects = []) {
   const low = String(haystack || '').toLowerCase();
   if (!low || !subjects.length) return null;
 
-  // 1. Direct match by subject id or full Arabic name
   for (const s of subjects) {
     if (s.id && low.includes(String(s.id).toLowerCase())) return s;
     if (s.name && low.includes(String(s.name).toLowerCase())) return s;
   }
 
-  // 2. Match via known alias groups
   for (const grp of SUBJECT_ALIASES) {
     if (grp.keys.some((k) => low.includes(k.toLowerCase()))) {
       const found = subjects.find((s) => {
         const sn = `${s.name || ''} ${s.id || ''}`.toLowerCase();
         return grp.arHints.some((h) => sn.includes(h.toLowerCase()))
-          || grp.keys.some((k) => sn.includes(k.toLowerCase()));
+          || grp.keys.slice(0, 6).some((k) => sn.includes(k.toLowerCase()));
       });
       if (found) return found;
     }
@@ -63,13 +94,11 @@ function matchSubject(haystack, subjects = []) {
   return null;
 }
 
-function extractChapterNum(haystack) {
+export function extractChapterNum(haystack) {
   const raw = String(haystack || '');
-  // Match ch1, ch_02, ch-3, chapter 4, chapter_5
   const en = raw.match(/(?:^|[^a-z])(?:ch|chap|chapter)[\s_-]*0*(\d{1,2})(?:$|[^0-9])/i);
   if (en) return Number(en[1]);
 
-  // Match Arabic: الفصل الأول / الفصل 3 / فصل ثاني
   const arNum = raw.match(/(?:الفصل|فصل)\s*0*(\d{1,2})/);
   if (arNum) return Number(arNum[1]);
 
@@ -83,7 +112,7 @@ function extractChapterNum(haystack) {
   return null;
 }
 
-function extractMabhathNum(haystack) {
+export function extractMabhathNum(haystack) {
   const raw = String(haystack || '');
   const en = raw.match(/(?:^|[^a-z])(?:m|mabhath)[\s_-]*0*(\d{1,2})(?:$|[^0-9])/i);
   if (en) return Number(en[1]);
@@ -99,7 +128,14 @@ function extractMabhathNum(haystack) {
   return null;
 }
 
-export function detectSubjectAndChapter(sourceText = '', subjects = [], parsedJson = null) {
+function ensureExamPrefix(titleStr) {
+  const t = String(titleStr || '').trim();
+  if (!t) return '';
+  if (/^(?:امتحان|اختبار|كويز|تقييم|مسابقة)\b/.test(t)) return t;
+  return `امتحان ${t}`;
+}
+
+export function detectSubjectAndChapter(sourceText = '', subjects = [], parsedJson = null, fallbackSubjectId = '') {
   const metaParts = [sourceText];
   if (parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson)) {
     metaParts.push(
@@ -114,16 +150,17 @@ export function detectSubjectAndChapter(sourceText = '', subjects = [], parsedJs
       parsedJson.examType || ''
     );
   }
-  // Also sample first 3 question topics if available
   const sampleQs = Array.isArray(parsedJson) ? parsedJson : (parsedJson?.questions || []);
   if (Array.isArray(sampleQs)) {
-    sampleQs.slice(0, 3).forEach((q) => {
+    sampleQs.slice(0, 5).forEach((q) => {
       if (q?.topic) metaParts.push(q.topic);
+      if (q?.q) metaParts.push(String(q.q).slice(0, 120));
     });
   }
 
   const combined = metaParts.filter(Boolean).join(' | ');
-  const subjectObj = matchSubject(combined, subjects);
+  const detectedSubject = matchSubject(combined, subjects);
+  const subjectObj = detectedSubject || (fallbackSubjectId ? subjects.find((s) => s.id === fallbackSubjectId) || null : null);
 
   const isComprehensive = /(?:شامل|شوامل|فاينل|نهائي|مراجعة عامة|comprehensive|final|all[_\s-]?chapters|mock)/i.test(combined)
     || parsedJson?.category === 'exam'
@@ -155,7 +192,7 @@ export function detectSubjectAndChapter(sourceText = '', subjects = [], parsedJs
 
   const parsedTitle = (parsedJson && !Array.isArray(parsedJson) && typeof parsedJson.title === 'string') ? parsedJson.title.trim() : '';
 
-  let suggestedExamTitle = parsedTitle;
+  let suggestedExamTitle = parsedTitle ? ensureExamPrefix(parsedTitle) : '';
   if (!suggestedExamTitle && subLabel) {
     suggestedExamTitle = category === 'exam'
       ? `امتحان شامل — ${subLabel}`
@@ -174,7 +211,8 @@ export function detectSubjectAndChapter(sourceText = '', subjects = [], parsedJs
   }
 
   return {
-    subjectId: subjectObj?.id || '',
+    subjectId: detectedSubject?.id || '',
+    effectiveSubjectId: subjectObj?.id || '',
     subjectObj,
     category,
     chapterId: chapterObj?.id || '',
@@ -184,4 +222,48 @@ export function detectSubjectAndChapter(sourceText = '', subjects = [], parsedJs
     suggestedExamTitle,
     suggestedLessonTitle
   };
+}
+
+/**
+ * V6.0 Natural Academic Ascending Sorter:
+ * Chapter 1 -> Chapter 2 -> ... -> Chapter 12 -> Comprehensive
+ * Within each chapter: Mabhath 1 -> Mabhath 2 -> ... -> Full Chapter Summary/Exam
+ */
+export function sortByAcademicOrder(items = [], chapters = []) {
+  const chapOrderMap = {};
+  (chapters || []).forEach((c, idx) => { chapOrderMap[c.id] = idx + 1; });
+
+  const getRank = (item) => {
+    const title = String(item?.title || '');
+    const code = String(item?.code || '');
+    const pdfUrl = String(item?.pdfUrl || '');
+    const text = `${title} ${code} ${pdfUrl}`;
+
+    let chOrd = 999;
+    if (item?.category === 'exam') {
+      chOrd = 990;
+    } else if (item?.chapterId && chapOrderMap[item.chapterId]) {
+      chOrd = chapOrderMap[item.chapterId];
+    } else if (Array.isArray(item?.chapters) && item.chapters.length === 1 && chapOrderMap[item.chapters[0]]) {
+      chOrd = chapOrderMap[item.chapters[0]];
+    } else {
+      const cn = extractChapterNum(text);
+      if (cn) chOrd = cn;
+    }
+
+    const mNum = extractMabhathNum(text);
+    const isFullChapter = /(?:كامل|شامل|ملخص الفصل|CH\d+-FULL)/i.test(text) && !mNum;
+    // Mabhath 1, 2, 3... come before Full-Chapter summary/exam (90)
+    const mOrd = mNum ? mNum : (isFullChapter ? 90 : 50);
+
+    return { chOrd, mOrd, title };
+  };
+
+  return [...(items || [])].sort((a, b) => {
+    const ra = getRank(a);
+    const rb = getRank(b);
+    if (ra.chOrd !== rb.chOrd) return ra.chOrd - rb.chOrd;
+    if (ra.mOrd !== rb.mOrd) return ra.mOrd - rb.mOrd;
+    return ra.title.localeCompare(rb.title, 'ar', { numeric: true });
+  });
 }

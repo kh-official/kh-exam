@@ -68,11 +68,12 @@ export default function HomePage() {
       attempts: state.attempts,
       users: state.users,
       exams: state.exams,
+      qaSandboxUsers: state.config?.qaSandboxUsers || [],
       activeTermSubjectIds,
       subjectId: 'all'
     });
     return lb.find((x) => x.userKey === currentUserKey) || null;
-  }, [state.attempts, state.users, state.exams, activeTermSubjectIds, currentUserKey]);
+  }, [state.attempts, state.users, state.exams, state.config?.qaSandboxUsers, activeTermSubjectIds, currentUserKey]);
 
   // Instant Zero-Network Quick Search
   const searchResults = useMemo(() => {

@@ -6,6 +6,8 @@ import Modal from '../../components/common/Modal';
 import { isExamLiveBySchedule, maskFirstNameOnly } from '../../utils/formatters';
 import { getAttemptTime, getEgyptianGrade } from '../../utils/grading';
 import { uid } from '../../utils/crypto';
+import { sortByAcademicOrder } from '../../utils/smartDetect';
+import { extractRandomBlockAware } from '../../utils/examShuffle';
 
 export default function AdminExamsTab() {
   const { state, updateState, currentUser, currentUserKey, isSuperAdmin, activeTerm, activeTermSubjects, addNotification, showToast, startExam } = useApp();
@@ -31,6 +33,13 @@ export default function AdminExamsTab() {
   const [newQCorrect, setNewQCorrect] = useState(0);
   const [newQTopic, setNewQTopic] = useState('عام');
   const [newQExp, setNewQExp] = useState('');
+  // V6.0 Questions Editor: Instant Search + Inline Edit + In-Place Case Group Linker
+  const [qSearch, setQSearch] = useState('');
+  const [editQIdx, setEditQIdx] = useState(null);
+  const [editQObj, setEditQObj] = useState(null);
+  const [grpFrom, setGrpFrom] = useState('');
+  const [grpTo, setGrpTo] = useState('');
+  const [grpPassage, setGrpPassage] = useState('');
 
   // Per-Exam Top 10 Modal
   const [top10Exam, setTop10Exam] = useState(null);
@@ -69,15 +78,8 @@ export default function AdminExamsTab() {
 
     const srcQs = extractSrc.questions || [];
     const reqCount = Math.max(1, Math.min(srcQs.length, Number(extractCount) || 1));
-    // Unbiased Fisher-Yates shuffle on deep-cloned copy
-    const pool = JSON.parse(JSON.stringify(srcQs));
-    for (let i = pool.length - 1; i > 0; i -= 1) {
-      const j = Math.floor(Math.random() * (i + 1));
-      const tmp = pool[i];
-      pool[i] = pool[j];
-      pool[j] = tmp;
-    }
-    const pickedQs = pool.slice(0, reqCount).map((q, idx) => ({ ...q, id: idx + 1 }));
+    // V6.0 Block-Aware Random Extractor: never splits linked case-study groups!
+    const pickedQs = extractRandomBlockAware(srcQs, reqCount);
     const subObj = state.subjects.find((s) => s.id === extractSrc.subjectId);
     const newEx = {
       id: uid('ex'),
@@ -242,6 +244,7 @@ export default function AdminExamsTab() {
       durationMin: Number(editEx.durationMin) || 20,
       maxAttempts: Number(editEx.maxAttempts) || 0,
       category: editEx.category,
+      disableShuffle: Boolean(editEx.disableShuffle),
       ...(isSuperAdmin ? {
         isPrivateMaster: nextPriv,
         allowSubAdminPublish: nextPriv ? false : Boolean(editEx.allowSubAdminPublish),
@@ -298,6 +301,62 @@ export default function AdminExamsTab() {
     showToast('تم حذف السؤال ومزامنته لحظياً', 'info');
   };
 
+  const saveInlineQuestionEdit = (e) => {
+    e.preventDefault();
+    if (!qsExam || editQIdx === null || !editQObj) return;
+    const cleanOpts = (editQObj.options || []).map((o) => String(o || '').trim()).filter(Boolean);
+    if (!editQObj.q?.trim() || cleanOpts.length < 2) return showToast('تأكد من نص السؤال ووجود اختيارين على الأقل', 'warning');
+    const updatedItem = {
+      ...editQObj,
+      q: editQObj.q.trim(),
+      options: cleanOpts,
+      correct: Math.min(Number(editQObj.correct) || 0, cleanOpts.length - 1),
+      topic: (editQObj.topic || 'عام').trim(),
+      explanation: (editQObj.explanation || '').trim(),
+      groupId: (editQObj.groupId || '').trim(),
+      passage: (editQObj.passage || '').trim()
+    };
+    const updatedQs = (qsExam.questions || []).map((q, i) => (i === editQIdx ? updatedItem : q));
+    updateState((prev) => ({
+      ...prev,
+      exams: prev.exams.map((ex) => (ex.id === qsExam.id ? { ...ex, questions: updatedQs } : ex))
+    }), { immediate: true });
+    const nextQsEx = { ...qsExam, questions: updatedQs };
+    setQsExam(nextQsEx);
+    setEditQIdx(null);
+    setEditQObj(null);
+    broadcastLiveSignal('content_crud', { action: 'upsert_exam', item: nextQsEx });
+    showToast('تم حفظ تعديل السؤال ومزامنته لحظياً ✓', 'success');
+  };
+
+  const linkQuestionRangeAsGroup = () => {
+    if (!qsExam) return;
+    const fromNum = Number(grpFrom);
+    const toNum = Number(grpTo);
+    const total = (qsExam.questions || []).length;
+    if (!fromNum || !toNum || fromNum < 1 || toNum > total || fromNum >= toNum) {
+      return showToast(`أدخل نطاق أرقام صحيح (من 1 إلى ${total})`, 'warning');
+    }
+    const gid = `case_${Date.now().toString(36)}`;
+    const passText = grpPassage.trim();
+    const updatedQs = (qsExam.questions || []).map((q, idx) => {
+      const n = idx + 1;
+      if (n >= fromNum && n <= toNum) {
+        return { ...q, groupId: gid, ...(passText ? { passage: passText } : {}) };
+      }
+      return q;
+    });
+    updateState((prev) => ({
+      ...prev,
+      exams: prev.exams.map((ex) => (ex.id === qsExam.id ? { ...ex, questions: updatedQs } : ex))
+    }), { immediate: true });
+    const nextQsEx = { ...qsExam, questions: updatedQs };
+    setQsExam(nextQsEx);
+    setGrpFrom(''); setGrpTo(''); setGrpPassage('');
+    broadcastLiveSignal('content_crud', { action: 'upsert_exam', item: nextQsEx });
+    showToast(`🔗 تم ربط الأسئلة من #${fromNum} إلى #${toNum} كمجموعة تمرين واحدة بدون خلط داخلي ✓`, 'success');
+  };
+
   const duplicateExam = (ex) => {
     if (!isSuperAdmin && ex.createdBy !== currentUserKey) {
       return showToast('🔒 لا يمكنك نسخ امتحان غير مملوك لك', 'warning');
@@ -319,8 +378,10 @@ export default function AdminExamsTab() {
   };
 
   const getTop10ForExam = (examId) => {
+    const sandboxSet = new Set((state.config?.qaSandboxUsers || []).map((k) => String(k).toLowerCase()));
     const firstByUser = {};
-    (state.attempts || []).filter((a) => a.examId === examId).forEach((a) => {
+    (state.attempts || []).filter((a) => a.examId === examId && a.mode !== 'study' && !a.isTestMode).forEach((a) => {
+      if (sandboxSet.has(String(a.userKey || '').toLowerCase())) return;
       const u = state.users[a.userKey];
       if (u && (u.role === 'super_admin' || u.role === 'sub_admin')) return;
       if (!firstByUser[a.userKey] || getAttemptTime(a) <= getAttemptTime(firstByUser[a.userKey])) {
@@ -361,7 +422,7 @@ export default function AdminExamsTab() {
   const subExams = termExams.filter((e) => e.subjectId === selectedSubId);
   const compExams = subExams.filter((e) => e.category === 'exam');
   const chapExams = subExams.filter((e) => e.category === 'chapter');
-  const shown = chapFilter === 'all' ? subExams : chapFilter === '__comp__' ? compExams : chapExams.filter((e) => (e.chapters || []).includes(chapFilter));
+  const shown = sortByAcademicOrder(chapFilter === 'all' ? subExams : chapFilter === '__comp__' ? compExams : chapExams.filter((e) => (e.chapters || []).includes(chapFilter)), sub?.chapters || []);
 
   return (
     <div className="space-y-4">
@@ -554,6 +615,10 @@ export default function AdminExamsTab() {
                 )}
               </div>
             )}
+            <label className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/35 font-black cursor-pointer">
+              <input type="checkbox" checked={Boolean(editEx.disableShuffle)} onChange={(e) => setEditEx({ ...editEx, disableShuffle: e.target.checked })} />
+              <span>🔒 تثبيت ترتيب الأسئلة (إيقاف الخلط لهذا الامتحان بالكامل)</span>
+            </label>
             <button type="submit" className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] font-black">حفظ التعديلات ✓</button>
           </form>
         )}
@@ -584,14 +649,68 @@ export default function AdminExamsTab() {
               <button type="submit" className="px-4 py-2 rounded-xl bg-kh-accent text-[#0c171b] font-black inline-flex items-center gap-1"><Plus className="w-3.5 h-3.5" /><span>إضافة السؤال</span></button>
             </form>
 
+            {/* V6.0 In-Place Case-Study Group Linker */}
+            <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/35 space-y-2">
+              <div className="font-black text-kh-gold">🔗 ربط أسئلة متتالية كمجموعة تمرين واحدة (لا تتفرق في الخلط)</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input type="number" min="1" value={grpFrom} onChange={(e) => setGrpFrom(e.target.value)} placeholder="من سؤال #" className="w-24 px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#132329] border border-amber-500/35 font-bold" />
+                <input type="number" min="1" value={grpTo} onChange={(e) => setGrpTo(e.target.value)} placeholder="إلى سؤال #" className="w-24 px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#132329] border border-amber-500/35 font-bold" />
+                <button type="button" onClick={linkQuestionRangeAsGroup} className="px-3.5 py-1.5 rounded-xl bg-kh-gold text-[#0c171b] font-black">ربط المجموعة 🔗</button>
+              </div>
+              <textarea value={grpPassage} onChange={(e) => setGrpPassage(e.target.value)} rows={2} placeholder="رأس التمرين / البيانات المشتركة (اختياري — ستظهر ثابتة فوق كل سؤال في المجموعة)..." className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-[#132329] border border-amber-500/30 font-bold" />
+            </div>
+
+            {/* V6.0 Instant Question Search */}
+            <input
+              value={qSearch}
+              onChange={(e) => setQSearch(e.target.value)}
+              placeholder="🔍 ابحث برأس السؤال أو رقم السؤال أو المبحث..."
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-kh-accent/40 font-bold"
+            />
+
+            {/* Inline Question Editor Form */}
+            {editQIdx !== null && editQObj && (
+              <form onSubmit={saveInlineQuestionEdit} className="p-4 rounded-2xl bg-sky-500/10 border border-sky-500/40 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-black text-sky-300">✏️ تعديل السؤال #{editQIdx + 1}</span>
+                  <button type="button" onClick={() => { setEditQIdx(null); setEditQObj(null); }} className="text-slate-400 font-black">إلغاء ✕</button>
+                </div>
+                <textarea value={editQObj.q || ''} onChange={(e) => setEditQObj({ ...editQObj, q: e.target.value })} rows={2} required className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#132329] border border-sky-500/35 font-bold" />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {(editQObj.options || ['', '', '', '']).map((opt, oi) => (
+                    <input key={oi} value={opt} onChange={(e) => setEditQObj({ ...editQObj, options: (editQObj.options || []).map((x, idx) => (idx === oi ? e.target.value : x)) })} placeholder={`الاختيار ${oi + 1}`} className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#132329] border border-slate-200 dark:border-[#243d46] font-bold" />
+                  ))}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <select value={editQObj.correct || 0} onChange={(e) => setEditQObj({ ...editQObj, correct: Number(e.target.value) })} className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#132329] border border-emerald-500/40 font-bold">
+                    {(editQObj.options || []).map((_, oi) => <option key={oi} value={oi}>✅ الصحيح: الاختيار {oi + 1}</option>)}
+                  </select>
+                  <input value={editQObj.topic || ''} onChange={(e) => setEditQObj({ ...editQObj, topic: e.target.value })} placeholder="الموضوع / المبحث" className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#132329] border border-slate-200 dark:border-[#243d46] font-bold" />
+                </div>
+                <input value={editQObj.explanation || ''} onChange={(e) => setEditQObj({ ...editQObj, explanation: e.target.value })} placeholder="شرح الإجابة (اختياري)" className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-[#132329] border border-slate-200 dark:border-[#243d46] font-bold" />
+                <textarea value={editQObj.passage || ''} onChange={(e) => setEditQObj({ ...editQObj, passage: e.target.value })} rows={2} placeholder="بيانات التمرين المشتركة (اختياري)" className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-[#132329] border border-amber-500/30 font-bold" />
+                <button type="submit" className="px-4 py-2 rounded-xl bg-sky-500 text-white font-black">حفظ تعديل السؤال ✓</button>
+              </form>
+            )}
+
             <div className="space-y-2 max-h-64 overflow-y-auto custom-scroll">
-              {(qsExam.questions || []).map((q, qi) => (
+              {(qsExam.questions || [])
+                .map((q, qi) => ({ q, qi }))
+                .filter(({ q, qi }) => {
+                  const s = qSearch.trim().toLowerCase();
+                  if (!s) return true;
+                  return String(qi + 1) === s || (q.q || '').toLowerCase().includes(s) || (q.topic || '').toLowerCase().includes(s) || (q.passage || '').toLowerCase().includes(s);
+                })
+                .map(({ q, qi }) => (
                 <div key={qi} className="p-3 rounded-xl bg-slate-50 dark:bg-[#0d181c] border border-slate-200 dark:border-[#213840] flex items-start justify-between gap-2">
-                  <div>
-                    <div className="font-black">#{qi + 1}: {q.q}</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-black">#{qi + 1}: {q.q} {q.groupId && <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-kh-gold text-[10px]">🔗 مجموعة</span>}</div>
                     <div className="text-[11px] text-emerald-400 font-bold mt-0.5">✅ الصحيح: {(q.options || [])[q.correct]} • ({q.topic || 'عام'})</div>
                   </div>
-                  <button type="button" onClick={() => deleteQuestionFromExam(qi)} className="p-1.5 rounded-lg bg-rose-500/15 text-rose-400 shrink-0"><Trash2 className="w-3.5 h-3.5" /></button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button type="button" onClick={() => { setEditQIdx(qi); setEditQObj({ ...q, options: [...(q.options || ['', '', '', ''])] }); }} className="p-1.5 rounded-lg bg-sky-500/15 text-sky-300" title="تعديل السؤال"><Pencil className="w-3.5 h-3.5" /></button>
+                    <button type="button" onClick={() => deleteQuestionFromExam(qi)} className="p-1.5 rounded-lg bg-rose-500/15 text-rose-400" title="حذف السؤال"><Trash2 className="w-3.5 h-3.5" /></button>
+                  </div>
                 </div>
               ))}
             </div>

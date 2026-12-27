@@ -6,6 +6,7 @@ import {
 import { isSupabaseConfigured, supabase } from '../services/supabaseClient';
 import { uid } from '../utils/crypto';
 import { isExamLiveBySchedule } from '../utils/formatters';
+import { shuffleQuestionsBlockAware } from '../utils/examShuffle';
 
 const AppContext = createContext(null);
 
@@ -40,7 +41,8 @@ export function prepareExamQuestions(rawQuestions = [], shuffle = true) {
   }));
   if (!shuffle) return indexed;
 
-  const shuffledQs = indexed.length > 1 ? fisherYates(indexed) : indexed;
+  // V6.0 Block-Aware Shuffle: keeps linked case-study groups (groupId & sequential Arabic cues) strictly together in order!
+  const shuffledQs = indexed.length > 1 ? shuffleQuestionsBlockAware(indexed, false) : indexed;
   return shuffledQs.map((q) => {
     const opts = Array.isArray(q.options) ? q.options : [];
     if (opts.length <= 2 || isTrueFalseQuestion(q) || hasAllAboveOption(opts)) {
@@ -803,13 +805,22 @@ export function AppProvider({ children }) {
       delete nextDrafts[`${att.userKey}__${att.examId}`];
       return {
         ...prev,
-        attempts: [att, ...(prev.attempts || [])],
+        attempts: [{ ...att, _pendingSync: true }, ...(prev.attempts || [])],
         mistakes: nextMistakes,
         drafts: nextDrafts
       };
     }, { immediate: true });
     pushAttemptToSupabase(att);
-    v5SubmitAttemptAtomic(att.userKey, att, stateRef.current?.mistakes?.[att.userKey] || null);
+    Promise.resolve(v5SubmitAttemptAtomic(att.userKey, att, stateRef.current?.mistakes?.[att.userKey] || null)).then((ok) => {
+      if (!ok) return;
+      const cur = stateRef.current;
+      const cleaned = {
+        ...cur,
+        attempts: (cur.attempts || []).map((x) => (x.id === att.id ? { ...x, _pendingSync: false } : x))
+      };
+      stateRef.current = cleaned;
+      saveLocalState(cleaned);
+    });
   }, [updateState]);
 
   const visibleNotifications = useMemo(() => {
@@ -875,15 +886,16 @@ export function AppProvider({ children }) {
     setSidebarOpen(false);
   }, []);
 
-  const startExam = useCallback((exam, mode = 'exam', customQuestions = null, shuffle = true, fromAdminTab = null) => {
+  const startExam = useCallback((exam, mode = 'exam', customQuestions = null, shuffle = true, fromAdminTab = null, isTestMode = false) => {
     setReturnTarget(fromAdminTab ? { view: 'admin', adminTab: fromAdminTab } : null);
-    const draftKey = currentUserKey ? `${currentUserKey}__${exam.id}` : '';
+    const effectiveShuffle = Boolean(shuffle) && !exam?.disableShuffle;
+    const draftKey = (!isTestMode && currentUserKey) ? `${currentUserKey}__${exam.id}` : '';
     const savedDraft = draftKey ? stateRef.current.drafts?.[draftKey] : null;
     const raw = customQuestions || exam.questions || [];
-    const questions = (!customQuestions && savedDraft?.shuffledQuestions?.length === raw.length)
+    const questions = (!isTestMode && !customQuestions && savedDraft?.shuffledQuestions?.length === raw.length)
       ? savedDraft.shuffledQuestions
-      : prepareExamQuestions(raw, shuffle);
-    setActiveExamSession({ exam, mode, questions, shuffled: Boolean(shuffle), startedAt: Date.now() });
+      : prepareExamQuestions(raw, effectiveShuffle);
+    setActiveExamSession({ exam, mode, questions, shuffled: effectiveShuffle, isTestMode: Boolean(isTestMode), startedAt: Date.now() });
     setView('exam');
     setSidebarOpen(false);
   }, [currentUserKey]);
