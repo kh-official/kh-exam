@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Eye, EyeOff, ShieldCheck, UserPlus, LogIn, KeyRound, Sparkles, CheckCircle2, AlertCircle, Fingerprint, Smartphone } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { broadcastLiveSignal, purgeUserFromStateObj, nextUniqueStudentId, ensureUniqueStudentIds, v5VerifyLogin, v5RegisterStudentAtomic } from '../services/dataService';
+import { broadcastLiveSignal, purgeUserFromStateObj, nextUniqueStudentId, ensureUniqueStudentIds, v5VerifyLogin, v5RegisterStudentAtomic, v5CheckPendingApproval } from '../services/dataService';
 import Modal from '../components/common/Modal';
 import { sha256, uid, gen6DigitCode, validateFullName, validateUsername, suggestUsernames, checkPasswordStrength, verifyWebAuthnBiometric } from '../utils/crypto';
 import { STUDENT_GROUP_OPTIONS, SECTION_NUMBERS } from '../utils/scheduleHelpers';
@@ -145,15 +145,15 @@ export default function AuthPage() {
       return;
     }
 
-    // Fallback polling in case a broadcast packet is ever dropped
+    // V6.0.1 Ultra-Eco: 200-byte RPC fallback poll instead of 3 MB full-state download every 2.5s!
     const checkStatus = async () => {
-      const fresh = await syncNow(true);
+      const rpcPa = await v5CheckPendingApproval();
       if (!active) return;
-      const pa = (fresh?.config?.adminSecurity || state.config?.adminSecurity)?.pendingApproval;
+      const pa = rpcPa || state.config?.adminSecurity?.pendingApproval;
       if (!pa || pa.id !== remoteWait.reqId) return;
       if (pa.status === 'approved' || pa.status === 'rejected') handleDecision(pa.status);
     };
-    const timer = setInterval(checkStatus, 2500);
+    const timer = setInterval(checkStatus, 3000);
     return () => { active = false; clearInterval(timer); };
   }, [remoteWait, state.config?.adminSecurity?.pendingApproval?.id, state.config?.adminSecurity?.pendingApproval?.status]);
 
@@ -184,7 +184,7 @@ export default function AuthPage() {
       setBusy(true);
       try {
         // Always pull latest cloud state before checking credentials so cross-device password changes take effect immediately!
-        const freshState = await syncNow(true);
+        const freshState = await syncNow(false);
         const usersMap = freshState?.users || state.users;
         const rec = usersMap[key];
         const hash = await sha256(password);
@@ -229,7 +229,7 @@ export default function AuthPage() {
       }
       setBusy(true);
       try {
-        const freshState = await syncNow(true);
+        const freshState = await syncNow(false);
         const usersMap = freshState?.users || state.users;
         if (usersMap[key]) return showToast('اسم المستخدم مسجل مسبقاً — اختر أحد الاقتراحات المتاحة', 'error');
         if (!checkPasswordStrength(password)) return showToast('كلمة المرور يجب أن تكون 6 أحرف على الأقل وتحتوي على حروف إنجليزية وأرقام', 'error');
@@ -252,7 +252,7 @@ export default function AuthPage() {
         const finalUser = (v5Reg?.ok && v5Reg.user) ? v5Reg.user : newUser;
         const finalStId = (v5Reg?.ok && v5Reg.studentId) ? v5Reg.studentId : studentId;
         if (v5Reg?.ok) {
-          await syncNow(true);
+          await syncNow(false);
         } else {
           await updateState((prev) => { const cleaned = purgeUserFromStateObj(prev, key, 0); const nextDel = { ...(cleaned.deletedUsers || {}) }; delete nextDel[key]; const nextUsers = ensureUniqueStudentIds({ ...cleaned.users, [key]: finalUser }); return { ...cleaned, deletedUsers: nextDel, users: nextUsers }; }, { immediate: true });
         }
@@ -268,7 +268,7 @@ export default function AuthPage() {
     setRecoverBusy(true);
     try {
     const k = fUser.trim().toLowerCase();
-    const freshState = await syncNow(true);
+    const freshState = await syncNow(false);
     const rec = (freshState?.users || state.users)[k];
     if (!rec) return showToast('اسم المستخدم غير موجود', 'error');
     if (!rec.recoveryHash || (await sha256(fCode.trim())) !== rec.recoveryHash) return showToast('رمز الاستعادة السداسي غير صحيح', 'error');
@@ -416,7 +416,7 @@ export default function AuthPage() {
                 try {
                   const savedCredId = localStorage.getItem(`kh_bio_${quickBioUser.userKey}`);
                   await verifyWebAuthnBiometric(savedCredId);
-                  const freshState = await syncNow(true);
+                  const freshState = await syncNow(false);
                   const liveUser = freshState?.users?.[quickBioUser.userKey];
                   if (!liveUser) {
                     try { localStorage.removeItem(`kh_bio_${quickBioUser.userKey}`); } catch {}

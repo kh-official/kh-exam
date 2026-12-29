@@ -53,7 +53,7 @@ export default function ExamRunnerPage() {
           updatedAt: new Date().toISOString()
         }
       }
-    }));
+    }), { localOnly: true });
   }, [answers, idx]);
 
   const handleSubmit = (finalAns = answers) => {

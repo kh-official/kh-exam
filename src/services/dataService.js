@@ -6,6 +6,8 @@ import { LIVE_MIGRATED_SUBJECTS, LIVE_MIGRATED_LESSONS, LIVE_MIGRATED_CONFIG } f
 const STORAGE_KEY = 'kh_exam_pro_v3_state';
 const SESSION_KEY = 'kh_exam_pro_v3_session';
 const REV_STORAGE_KEY = 'kh_exam_pro_v3_rev';
+const ADMIN_REV_STORAGE_KEY = 'kh_exam_pro_v3_admin_rev';
+const EXAMS_REV_STORAGE_KEY = 'kh_exam_pro_v3_exams_rev';
 const LIVE_MIGRATION_VERSION = 2;
 
 function ensureAll8Terms(state, seed) {
@@ -161,6 +163,12 @@ let _pushTimer = null;
 let _knownRev = (() => {
   try { return Number(localStorage.getItem(REV_STORAGE_KEY) || 0); } catch { return 0; }
 })();
+let _knownAdminRev = (() => {
+  try { return Number(localStorage.getItem(ADMIN_REV_STORAGE_KEY) || 0); } catch { return 0; }
+})();
+let _knownExamsRev = (() => {
+  try { return Number(localStorage.getItem(EXAMS_REV_STORAGE_KEY) || 0); } catch { return 0; }
+})();
 let _pushInFlight = false;
 let _queuedState = null;
 let _queuedResolvers = [];
@@ -198,7 +206,7 @@ function computeAdminDeltaPatch(prevSnap, nextPayload) {
   let changedCount = 0;
   const allKeys = new Set([...Object.keys(nextPayload), ...Object.keys(prevSnap)]);
   for (const k of allKeys) {
-    if (k === 'migrationVersion') continue;
+    if (k === 'migrationVersion' || k === 'drafts') continue;
     const prevVal = prevSnap[k];
     const nextVal = nextPayload[k];
     if (prevVal === nextVal) continue;
@@ -226,6 +234,20 @@ function setKnownRev(rev) {
   if (rev && rev !== _knownRev) {
     _knownRev = rev;
     try { localStorage.setItem(REV_STORAGE_KEY, String(rev)); } catch {}
+  }
+}
+
+function setKnownAdminRev(rev) {
+  if (rev && rev !== _knownAdminRev) {
+    _knownAdminRev = rev;
+    try { localStorage.setItem(ADMIN_REV_STORAGE_KEY, String(rev)); } catch {}
+  }
+}
+
+function setKnownExamsRev(rev) {
+  if (rev && rev !== _knownExamsRev) {
+    _knownExamsRev = rev;
+    try { localStorage.setItem(EXAMS_REV_STORAGE_KEY, String(rev)); } catch {}
   }
 }
 
@@ -294,11 +316,11 @@ async function _flushPushQueue() {
         const sUser = sKey ? (finalPayload.users?.[sKey] || payload.users?.[sKey]) : null;
         const authPwHash = serverSnapshot?.users?.[sKey]?.passwordHash || _lastCloudSnapshot?.users?.[sKey]?.passwordHash || sUser?.passwordHash || '';
         if (isAdm && authPwHash) {
-          // Compute minimal delta patch for kh_v5_admin_patch (skips re-uploading 1.86 MB exams unless exams actually changed!)
+          // V6.0.1 Ultra-Eco: kh_v5_admin_patch routes `exams` directly into `exams_bank` without touching `main`!
           const effectiveDelta = canZeroPrefetchDelta
             ? rawDelta
             : (serverSnapshot ? computeAdminDeltaPatch(serverSnapshot, finalPayload) : null);
-          const useFastDeltaPatch = Boolean(effectiveDelta && !Object.prototype.hasOwnProperty.call(effectiveDelta, 'exams'));
+          const useFastDeltaPatch = Boolean(effectiveDelta && Object.keys(effectiveDelta).length > 0);
 
           let handledByDelta = false;
           if (useFastDeltaPatch) {
@@ -309,13 +331,16 @@ async function _flushPushQueue() {
                 p_patch: effectiveDelta,
                 p_action_note: 'admin_delta_patch'
               }),
-              25000,
+              35000,
               'ADMIN_PATCH_TIMEOUT'
             );
             if (!patchErr && patchRes?.ok) {
               handledByDelta = true;
               if (patchRes.rev) rev = Number(patchRes.rev);
-              shouldBroadcastRev = true;
+              if (patchRes.admin_rev) setKnownAdminRev(Number(patchRes.admin_rev));
+              if (patchRes.exams_rev) setKnownExamsRev(Number(patchRes.exams_rev));
+              // Ultra-Eco: only broadcast state_rev if heavy exams changed (small patches already use 300-byte live broadcasts!)
+              shouldBroadcastRev = Object.prototype.hasOwnProperty.call(effectiveDelta, 'exams');
             } else {
               // If kh_v5_admin_patch is not installed yet, fall back gracefully to full kh_v5_admin_commit
               const errMsg = String(patchErr?.message || patchErr?.code || '');
@@ -328,11 +353,12 @@ async function _flushPushQueue() {
           }
 
           if (!handledByDelta) {
+            const { drafts: _stripDrafts, ...cloudCommitPayload } = finalPayload;
             const { data: rpcRes, error: rpcErr } = await withTimeout(
               supabase.rpc('kh_v5_admin_commit', {
                 p_admin_key: sKey,
                 p_admin_pw_hash: authPwHash,
-                p_new_state: finalPayload,
+                p_new_state: cloudCommitPayload,
                 p_action_note: 'admin_state_sync'
               }),
               65000,
@@ -341,6 +367,8 @@ async function _flushPushQueue() {
             if (rpcErr || !rpcRes?.ok) error = rpcErr || new Error(rpcRes?.error || 'ADMIN_COMMIT_FAILED');
             else {
               if (rpcRes.rev) rev = Number(rpcRes.rev);
+              if (rpcRes.admin_rev) setKnownAdminRev(Number(rpcRes.admin_rev));
+              if (rpcRes.exams_rev) setKnownExamsRev(Number(rpcRes.exams_rev));
               shouldBroadcastRev = true;
             }
           }
@@ -474,20 +502,37 @@ export function pushStateToSupabase(nextState, immediate = false) {
   });
 }
 
-export async function syncFromSupabase(currentState, forceRefresh = false) {
+export async function syncFromSupabase(currentState, forceRefresh = false, opts = {}) {
   if (!isSupabaseConfigured || !supabase) return { synced: false, state: currentState };
   // NEVER overwrite local state while a local edit is uploading or queued (unless explicit forceRefresh on login)
   if (!forceRefresh && isCloudPushBusy()) {
     return { synced: false, state: currentState };
   }
   try {
-    const { data: row, error } = await supabase
-      .from('app_state')
-      .select('data, rev')
-      .eq('id', 'main')
-      .maybeSingle();
-
-    if (error) throw error;
+    let row = null;
+    let mainErr = null;
+    try {
+      const res = await withTimeout(
+        supabase.from('app_state').select('data, rev, admin_rev').eq('id', 'main').maybeSingle(),
+        12000,
+        'SYNC_MAIN_TIMEOUT'
+      );
+      row = res.data;
+      mainErr = res.error;
+    } catch (e) {
+      mainErr = e;
+    }
+    // Backward-compatible fallback if ultra_eco_v601.sql (admin_rev column) is not yet installed
+    if (mainErr && /admin_rev|42703|column/i.test(String(mainErr.message || mainErr))) {
+      const resFallback = await withTimeout(
+        supabase.from('app_state').select('data, rev').eq('id', 'main').maybeSingle(),
+        12000,
+        'SYNC_MAIN_FALLBACK_TIMEOUT'
+      );
+      row = resFallback.data;
+      mainErr = resFallback.error;
+    }
+    if (mainErr) throw mainErr;
 
     // Re-check lock after network roundtrip so a click that happened mid-fetch is NEVER reverted!
     if (!forceRefresh && isCloudPushBusy()) {
@@ -503,13 +548,59 @@ export async function syncFromSupabase(currentState, forceRefresh = false) {
     }
 
     const remoteRev = Number(row.rev || 0);
-    // Ignore only if we already hold this exact cloud revision (handles clock skew between devices!)
-    if (!forceRefresh && remoteRev && remoteRev === _knownRev) {
+    const remoteAdminRev = Number(row.admin_rev || 0);
+
+    // V6.0.1 Ultra-Eco Exams Bank Hydration:
+    // Check 20-byte `exams_bank` rev; ONLY download the ~1.86 MB exams array if exams actually changed or local cache is empty!
+    let resolvedExams = Array.isArray(row.data.exams) && row.data.exams.length > 0 ? row.data.exams : null;
+    if (!resolvedExams) {
+      let bankMeta = null;
+      try {
+        const metaRes = await withTimeout(
+          supabase.from('app_state').select('rev').eq('id', 'exams_bank').maybeSingle(),
+          8000,
+          'EXAMS_META_TIMEOUT'
+        );
+        if (!metaRes.error && metaRes.data) bankMeta = metaRes.data;
+      } catch {}
+
+      const remoteExamsRev = Number(bankMeta?.rev || 0);
+      const hasLocalExams = Array.isArray(currentState?.exams) && currentState.exams.length > 0;
+      const needExamsFetch = Boolean(
+        opts?.forceExams || !hasLocalExams || (remoteExamsRev > 0 && remoteExamsRev !== _knownExamsRev)
+      );
+
+      if (needExamsFetch && bankMeta) {
+        const bankRes = await withTimeout(
+          supabase.from('app_state').select('data, rev').eq('id', 'exams_bank').maybeSingle(),
+          15000,
+          'EXAMS_BANK_TIMEOUT'
+        );
+        if (!bankRes.error && Array.isArray(bankRes.data?.data?.exams)) {
+          resolvedExams = bankRes.data.data.exams;
+          if (bankRes.data.rev) setKnownExamsRev(Number(bankRes.data.rev));
+        }
+      }
+      if (!resolvedExams && hasLocalExams) {
+        resolvedExams = currentState.exams;
+      }
+    }
+
+    // Ignore only if we already hold this exact cloud revision and exams aren't newly fetched
+    if (!forceRefresh && remoteRev && remoteRev === _knownRev && !opts?.forceExams) {
       return { synced: false, state: currentState };
     }
 
     const seed = createInitialSeed();
-    let mergedRaw = ensureAll8Terms({ ...seed, ...row.data }, seed);
+    const hydratedCloud = {
+      ...seed,
+      ...row.data,
+      ...(resolvedExams ? { exams: resolvedExams } : {})
+    };
+    let mergedRaw = ensureAll8Terms(hydratedCloud, seed);
+    // Preserve local-only crash-recovery drafts (never stored on cloud to save Disk IO!)
+    mergedRaw.drafts = currentState?.drafts || {};
+
     // Union-merge chat messages & attempts from local so concurrent messages/attempts never vanish on sync
     if (currentState?.chat) {
       mergedRaw.chat = {
@@ -519,8 +610,6 @@ export async function syncFromSupabase(currentState, forceRefresh = false) {
       };
     }
     // V6.0 Cloud-Authoritative Attempts Sync:
-    // Supabase attempts are the single source of truth across all devices (prevents stale orphaned localStorage attempts on a tablet from inflating scores).
-    // Only merge local attempts that were explicitly tagged `_pendingSync: true` (and retry uploading them!).
     if (currentState?.attempts?.length) {
       const pendingLocalAtts = currentState.attempts.filter((a) => a && a._pendingSync === true);
       if (pendingLocalAtts.length) {
@@ -548,19 +637,17 @@ export async function syncFromSupabase(currentState, forceRefresh = false) {
         }
       });
     }
-    // Preserve newer passwords if local device has a more recent passwordUpdatedAt
     if (!forceRefresh && currentState?.users) {
       mergedRaw.users = mergeUsersPreservingNewerPasswords(currentState.users, mergedRaw.users);
     }
-    // Enforce deletion tombstones from BOTH local & cloud so deleted users can NEVER return!
     mergedRaw = applyDeletedUsersTombstones(mergedRaw, { ...(currentState?.deletedUsers || {}), __lessons: currentState?.deletedLessonIds || {}, __exams: currentState?.deletedExamIds || {}, __dms: currentState?.deletedDmThreadIds || {} });
     mergedRaw.users = ensureUniqueStudentIds(mergedRaw.users);
-    // If we rescued lost student accounts from this device's cache, safely push them back to cloud!
     if (rescuedCount > 0 && !isCloudPushBusy()) {
       setTimeout(() => { pushStateToSupabase(mergedRaw, false); }, 900);
     }
     _lastCloudSnapshot = mergedRaw;
     if (remoteRev) setKnownRev(remoteRev);
+    if (remoteAdminRev) setKnownAdminRev(remoteAdminRev);
     saveLocalState(mergedRaw);
     return { synced: true, state: mergedRaw };
   } catch (err) {
@@ -569,22 +656,79 @@ export async function syncFromSupabase(currentState, forceRefresh = false) {
   }
 }
 
-export async function checkCloudRevAndSync(currentState) {
+export async function checkCloudRevAndSync(currentState, opts = {}) {
   if (!isSupabaseConfigured || !supabase || isCloudPushBusy()) {
     return { synced: false, state: currentState };
   }
   try {
-    const { data: meta, error } = await supabase
-      .from('app_state')
-      .select('rev')
-      .eq('id', 'main')
-      .maybeSingle();
-    if (error || !meta?.rev || isCloudPushBusy()) return { synced: false, state: currentState };
-    const remoteRev = Number(meta.rev);
-    if (remoteRev && remoteRev !== _knownRev) {
-      return await syncFromSupabase(currentState, false);
+    let rows = null;
+    let err = null;
+    try {
+      const res = await withTimeout(
+        supabase.from('app_state').select('id, rev, admin_rev').in('id', ['main', 'exams_bank']),
+        8000,
+        'REV_CHECK_TIMEOUT'
+      );
+      rows = res.data;
+      err = res.error;
+    } catch (e) {
+      err = e;
     }
-    return { synced: false, state: currentState };
+    // Backward-compatible fallback for DBs without admin_rev column
+    if (err && /admin_rev|42703|column/i.test(String(err.message || err))) {
+      const resFb = await withTimeout(
+        supabase.from('app_state').select('id, rev').in('id', ['main', 'exams_bank']),
+        8000,
+        'REV_CHECK_FB_TIMEOUT'
+      );
+      rows = resFb.data;
+      err = resFb.error;
+    }
+    if (err || !Array.isArray(rows) || !rows.length || isCloudPushBusy()) {
+      return { synced: false, state: currentState };
+    }
+
+    const mainMeta = rows.find((r) => r.id === 'main');
+    const bankMeta = rows.find((r) => r.id === 'exams_bank');
+    const remoteMainRev = Number(mainMeta?.rev || 0);
+    const remoteAdminRev = Number(mainMeta?.admin_rev || 0);
+    const remoteExamsRev = Number(bankMeta?.rev || 0);
+    const includeStudentRev = Boolean(opts?.includeStudentRev);
+
+    // V6.0.1 Ultra-Eco Gate:
+    // Students ignore other students' rev bumps (chat/bookmarks/attempts) during background polls!
+    // Only pull `main` when Admin changed content/settings (`admin_rev`), OR when explicitly requested (login/leaderboard/admin).
+    const mainNeedsSync = remoteAdminRev > 0
+      ? ((remoteAdminRev !== _knownAdminRev) || (includeStudentRev && remoteMainRev > 0 && remoteMainRev !== _knownRev))
+      : (remoteMainRev > 0 && remoteMainRev !== _knownRev);
+
+    const hasLocalExams = Array.isArray(currentState?.exams) && currentState.exams.length > 0;
+    const examsNeedSync = Boolean(
+      (remoteExamsRev > 0 && remoteExamsRev !== _knownExamsRev) || (bankMeta && !hasLocalExams)
+    );
+
+    if (!mainNeedsSync && !examsNeedSync) {
+      return { synced: false, state: currentState };
+    }
+
+    // Ultra-Eco Fast Path: ONLY exams_bank changed -> download ONLY exams_bank (skip `main`!)
+    if (!mainNeedsSync && examsNeedSync) {
+      const bankRes = await withTimeout(
+        supabase.from('app_state').select('data, rev').eq('id', 'exams_bank').maybeSingle(),
+        15000,
+        'EXAMS_ONLY_TIMEOUT'
+      );
+      if (!bankRes.error && Array.isArray(bankRes.data?.data?.exams) && !isCloudPushBusy()) {
+        const next = { ...currentState, exams: bankRes.data.data.exams };
+        if (bankRes.data.rev) setKnownExamsRev(Number(bankRes.data.rev));
+        _lastCloudSnapshot = next;
+        saveLocalState(next);
+        return { synced: true, state: next };
+      }
+      return { synced: false, state: currentState };
+    }
+
+    return await syncFromSupabase(currentState, false, { forceExams: examsNeedSync });
   } catch {
     return { synced: false, state: currentState };
   }
@@ -1019,6 +1163,19 @@ export async function v5VerifyLogin(userKey, pwHash) {
   return null;
 }
 
+export async function v5CheckPendingApproval() {
+  if (!isSupabaseConfigured || !supabase) return null;
+  try {
+    const { data, error } = await withTimeout(
+      supabase.rpc('kh_v5_check_pending_approval'),
+      6000,
+      'APPROVAL_CHECK_TIMEOUT'
+    );
+    if (!error && data && typeof data === 'object') return data;
+  } catch {}
+  return null;
+}
+
 export async function v5RegisterStudentAtomic(newUser) {
   if (!isSupabaseConfigured || !supabase) return null;
   if (!_v5Checked) await checkV5ShieldHealth();
@@ -1027,7 +1184,7 @@ export async function v5RegisterStudentAtomic(newUser) {
     const { data, error } = await supabase.rpc('kh_v5_register_student', { p_user: newUser });
     if (!error && data) {
       if (data.rev) setKnownRev(Number(data.rev));
-      if (data.ok) broadcastLiveSignal('state_rev', { rev: Number(data.rev || Date.now()) });
+      // V6.0.1 Ultra-Eco: NEVER broadcast state_rev on student registration (prevents 300-student Egress storm!)
       return data;
     }
   } catch {}
@@ -1044,7 +1201,7 @@ export async function v5SubmitAttemptAtomic(userKey, attempt, userMistakes = nul
     });
     if (!error && data?.ok) {
       if (data.rev) setKnownRev(Number(data.rev));
-      broadcastLiveSignal('state_rev', { rev: Number(data.rev || Date.now()) });
+      // V6.0.1 Ultra-Eco: NEVER broadcast state_rev on student attempt submit (prevents 300-student Egress storm!)
       return true;
     }
   } catch {}

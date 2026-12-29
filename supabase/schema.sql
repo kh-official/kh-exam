@@ -245,4 +245,4 @@ create table if not exists public.app_state (
   rev bigint not null default 1,
   updated_at timestamptz not null default now()
 );
-alter publication supabase_realtime add table public.app_state;
+-- V6.0.1 Ultra-Eco: app_state is NOT added to supabase_realtime WAL (client uses lightweight Broadcast only!)

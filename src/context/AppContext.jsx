@@ -158,15 +158,30 @@ export function AppProvider({ children }) {
   }, [view, adminTab, activeSubjectId, activeLessonId]);
 
   useEffect(() => { if (view === 'chat') setUnreadChatCount(0); }, [view]);
+  const lastLbSyncRef = useRef(0);
+  useEffect(() => {
+    if (view !== 'leaderboard' || !isSupabaseConfigured || !supabase) return;
+    if (Date.now() - lastLbSyncRef.current < 60000) return;
+    lastLbSyncRef.current = Date.now();
+    checkCloudRevAndSync(stateRef.current, { includeStudentRev: true }).then(({ synced, state: next }) => {
+      if (synced) {
+        stateRef.current = next;
+        setState(next);
+      }
+    });
+  }, [view]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
     localStorage.setItem('kh_theme', darkMode ? 'dark' : 'light');
   }, [darkMode]);
 
-  const syncNow = useCallback(async (forceRefresh = true) => {
+  const syncNow = useCallback(async (forceRefresh = false, opts = {}) => {
     if (!isSupabaseConfigured || !supabase) return stateRef.current;
-    const { synced, state: next } = await syncFromSupabase(stateRef.current, forceRefresh);
+    const hasWarmCache = Boolean(getKnownRev() && stateRef.current?.config && (stateRef.current?.subjects || []).length > 0);
+    const { synced, state: next } = (!forceRefresh && hasWarmCache)
+      ? await checkCloudRevAndSync(stateRef.current, { includeStudentRev: true, ...opts })
+      : await syncFromSupabase(stateRef.current, forceRefresh, opts);
     if (synced) {
       stateRef.current = next;
       setState(next);
@@ -549,12 +564,17 @@ export function AppProvider({ children }) {
       })
       .subscribe();
     setLiveBroadcastChannel(channel);
+    const isViewerAdmin = () => {
+      const ak = loadSessionUserKey();
+      const ar = ak ? stateRef.current?.users?.[ak]?.role : '';
+      return ar === 'super_admin' || ar === 'sub_admin';
+    };
     let lastFocusSync = 0;
     const triggerSmartSync = () => {
-      // V5.11: 45s cooldown on focus/visibility checks (20-byte rev check only; live events arrive in 0s via broadcast!)
-      if (isCloudPushBusy() || Date.now() - lastFocusSync < 45000) return;
+      // V6.0.1 Ultra-Eco: 120s cooldown + students check 90-byte admin_rev/exams_rev ONLY (live events arrive in 0.2s via Broadcast!)
+      if (isCloudPushBusy() || Date.now() - lastFocusSync < 120000) return;
       lastFocusSync = Date.now();
-      checkCloudRevAndSync(stateRef.current).then(({ synced, state: next }) => {
+      checkCloudRevAndSync(stateRef.current, { includeStudentRev: isViewerAdmin() }).then(({ synced, state: next }) => {
         if (synced) {
           stateRef.current = next;
           setState(next);
@@ -567,17 +587,21 @@ export function AppProvider({ children }) {
     window.addEventListener('focus', triggerSmartSync);
     window.addEventListener('online', triggerSmartSync);
     document.addEventListener('visibilitychange', onVisibility);
-    // V5.11: Gentle 90-second rev-only safety check (down from 5s -> 18x fewer Postgres queries!)
+    // V6.0.1 Ultra-Eco: 5-minute safety check for students (checks admin_rev only!), 60s for admins
+    let lastPollAt = Date.now();
     const pollTimer = setInterval(() => {
-      if (document.visibilityState === 'visible' && !isCloudPushBusy()) {
-        checkCloudRevAndSync(stateRef.current).then(({ synced, state: next }) => {
-          if (synced) {
-            stateRef.current = next;
-            setState(next);
-          }
-        });
-      }
-    }, 90000);
+      if (document.visibilityState !== 'visible' || isCloudPushBusy()) return;
+      const adm = isViewerAdmin();
+      const minPollGap = adm ? 60000 : 300000;
+      if (Date.now() - lastPollAt < minPollGap) return;
+      lastPollAt = Date.now();
+      checkCloudRevAndSync(stateRef.current, { includeStudentRev: adm }).then(({ synced, state: next }) => {
+        if (synced) {
+          stateRef.current = next;
+          setState(next);
+        }
+      });
+    }, 60000);
     return () => {
       if (revSyncTimer) clearTimeout(revSyncTimer);
       clearInterval(pollTimer);
@@ -600,11 +624,13 @@ export function AppProvider({ children }) {
    */
   const updateState = useCallback((updater, options = {}) => {
     const immediate = Boolean(options?.immediate);
+    const localOnly = Boolean(options?.localOnly);
     const prev = stateRef.current;
     const next = typeof updater === 'function' ? updater(prev) : updater;
     stateRef.current = next;
     setState(next);
     saveLocalState(next);
+    if (localOnly) return Promise.resolve(true);
     return pushStateToSupabase(next, immediate);
   }, []);
 
@@ -631,12 +657,15 @@ export function AppProvider({ children }) {
           createdAt: new Date().toISOString()
         };
       });
+      const activeKey = loadSessionUserKey();
+      const activeRole = activeKey ? cur.users?.[activeKey]?.role : '';
+      const isAdmActor = activeRole === 'super_admin' || activeRole === 'sub_admin';
       updateState((prev) => ({
         ...prev,
         exams: (prev.exams || []).map((ex) => (dueIds.has(ex.id) ? { ...ex, published: true, scheduledNotifSent: true } : ex)),
         notifications: [...newNotifs, ...(prev.notifications || [])].slice(0, 50)
-      }), { immediate: true });
-      newNotifs.forEach((n) => pushNotificationToSupabase(n));
+      }), isAdmActor ? { immediate: true } : { localOnly: true });
+      if (isAdmActor) newNotifs.forEach((n) => pushNotificationToSupabase(n));
     };
     checkDueScheduledExams();
     const t = setInterval(checkDueScheduledExams, 15000);
@@ -788,7 +817,7 @@ export function AppProvider({ children }) {
       if (cur.lastPage === page) return prev;
       userProg[lessonId] = { ...cur, lastPage: page };
       return { ...prev, lessonProgress: { ...prev.lessonProgress, [currentUserKey]: userProg } };
-    });
+    }, { localOnly: true });
   }, [currentUserKey, updateState]);
 
   const recordExamAttempt = useCallback((att) => {
@@ -809,10 +838,14 @@ export function AppProvider({ children }) {
         mistakes: nextMistakes,
         drafts: nextDrafts
       };
-    }, { immediate: true });
+    }, { localOnly: true });
     pushAttemptToSupabase(att);
     Promise.resolve(v5SubmitAttemptAtomic(att.userKey, att, stateRef.current?.mistakes?.[att.userKey] || null)).then((ok) => {
-      if (!ok) return;
+      if (!ok) {
+        // Fallback ONLY if V5 Shield RPC is unavailable
+        pushStateToSupabase(stateRef.current, true);
+        return;
+      }
       const cur = stateRef.current;
       const cleaned = {
         ...cur,
@@ -869,7 +902,7 @@ export function AppProvider({ children }) {
         readNotifs: { ...prev.readNotifs, [currentUserKey]: nextRead },
         users: curU ? { ...prev.users, [currentUserKey]: { ...curU, readNotifIds: idList } } : prev.users
       };
-    }, { immediate: true });
+    }, { localOnly: true });
   }, [currentUserKey, visibleNotifications, effectiveReadMap, updateState]);
 
   const openSubject = useCallback((subId) => {

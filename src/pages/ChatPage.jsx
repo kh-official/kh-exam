@@ -3,7 +3,7 @@ import { Send, Plus, Trash2, MessageSquare, Lock, Unlock, UserCheck } from 'luci
 import { useApp } from '../context/AppContext';
 import Watermark from '../components/common/Watermark';
 import { uid } from '../utils/crypto';
-import { broadcastLiveSignal, v5SendChatAtomic, triggerClosedAppWebPush } from '../services/dataService';
+import { broadcastLiveSignal, v5SendChatAtomic, triggerClosedAppWebPush, pushStateToSupabase } from '../services/dataService';
 
 export default function ChatPage() {
   const {
@@ -157,11 +157,14 @@ export default function ChatPage() {
           [key]: { ...(prev.chat?.[key] || {}), [roomId]: [...(prev.chat?.[key]?.[roomId] || []), m] }
         }
       };
-    }, { immediate: true });
+    }, { localOnly: true });
     const dmThreadObj = roomType === 'dm' ? { ...(state.chat?.dmThreads?.[roomId] || {}), updatedAt: m.createdAt } : null;
-    // V5 Atomic Chat Persistence (works cleanly under V5 RLS for both students & admins!)
+    // V6.0.1 Ultra-Eco: Single atomic DB write via V5 Shield (eliminates double app_state write!)
     v5SendChatAtomic(currentUserKey, roomType, roomId, m, dmThreadObj).then((res) => {
-      if (res && res.ok === false && res.error === 'RATE_LIMITED') {
+      if (res === null) {
+        // Fallback only if V5 Shield is not installed on Supabase
+        pushStateToSupabase(state, true);
+      } else if (res.ok === false && res.error === 'RATE_LIMITED') {
         showToast('تم تجاوز الحد المسموح للرسائل في الدقيقة — انتظر لحظة وحاول مرة أخرى', 'warning');
       }
     });
