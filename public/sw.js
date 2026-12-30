@@ -1,5 +1,5 @@
 // KH EXAM Service Worker v48 — Network-First (Never traps stale cache, enables true Standalone App & Notifications)
-const CACHE_NAME = 'kh-exam-v50';
+const CACHE_NAME = 'kh-exam-v604';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

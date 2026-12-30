@@ -27,7 +27,7 @@ export function createInitialSeed() {
     config: {
       platformName: LIVE_MIGRATED_CONFIG.platformName || 'KH EXAM',
       activeTermId: 'term_y2_t1',
-      registrationOpen: LIVE_MIGRATED_CONFIG.registrationOpen ?? false,
+      registrationOpen: LIVE_MIGRATED_CONFIG.registrationOpen ?? true,
       maintenanceMode: false,
       urgentBanner: LIVE_MIGRATED_CONFIG.urgentBanner || '',
       texts: {

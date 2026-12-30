@@ -203,7 +203,10 @@ export default function AuthPage() {
           rec = usersMap[key];
         }
         if (!rec) {
-          return showToast('هذا الحساب غير موجود أو تم حذفه — يرجى إنشاء حساب جديد', 'error');
+          if (Object.keys(usersMap || {}).length <= 1) {
+            return showToast('⚠️ تعذر الاتصال بالسيرفر — تأكد من الإنترنت وأعد المحاولة', 'warning');
+          }
+          return showToast('هذا الحساب غير موجود أو تم حذفه — تأكد من اسم المستخدم أو أنشئ حساباً جديداً', 'error');
         }
         if (rec.passwordHash !== hash) {
           if (key === 'kh') logKhAttempt('wrong_password', 'كلمة مرور خاطئة');
@@ -232,7 +235,7 @@ export default function AuthPage() {
       }
     } else {
       if (!state.config.registrationOpen) return showToast(state.config?.texts?.regClosedMsg || 'تسجيل الحسابات الجديدة مغلق حالياً من قِبل الإدارة.', 'warning');
-      if (!validateFullName(fullName)) return showToast('يرجى إدخال اسم ثلاثي حقيقي وصحيح باللغة العربية (بدون أرقام أو رموز أو ألفاظ غير لائقة)', 'error');
+      if (!validateFullName(fullName)) return showToast('يرجى كتابة الاسم ثلاثياً (3 كلمات على الأقل)', 'error');
       if (!validateUsername(username)) {
         return showToast('اسم المستخدم غير صحيح — يجب أن يبدأ بحرف إنجليزي ويتكون من 4 أحرف على الأقل', 'error');
       }

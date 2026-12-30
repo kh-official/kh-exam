@@ -340,6 +340,16 @@ export function AppProvider({ children }) {
         }
         holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
       })
+      .on('broadcast', { event: 'user_unlock_device' }, ({ payload }) => {
+        if (!payload?.userKey) return;
+        const cur = stateRef.current;
+        if (!cur.users?.[payload.userKey]) return;
+        const next = {
+          ...cur,
+          users: { ...cur.users, [payload.userKey]: { ...cur.users[payload.userKey], deviceId: '', deviceUnlockedByAdmin: true } }
+        };
+        holdIncomingSync(4500); stateRef.current = next; setState(next); saveLocalState(next);
+      })
       .on('broadcast', { event: 'user_rename' }, ({ payload }) => {
         if (!payload?.userKey || !payload?.fullName) return;
         const cur = stateRef.current;

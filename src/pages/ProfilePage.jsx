@@ -92,7 +92,7 @@ export default function ProfilePage() {
 
   const handleUpdateName = (e) => {
     e.preventDefault();
-    if (!validateFullName(newName)) return showToast('يرجى إدخال اسم ثلاثي حقيقي وصحيح باللغة العربية (بدون أرقام أو رموز أو ألفاظ غير لائقة)', 'error');
+    if (!validateFullName(newName)) return showToast('يرجى كتابة الاسم ثلاثياً (3 كلمات على الأقل)', 'error');
     updateState((prev) => ({ ...prev, users: { ...prev.users, [currentUserKey]: { ...prev.users[currentUserKey], fullName: newName.trim().replace(/\s+/g, ' ') } } }));
     showToast('تم تحديث الاسم بنجاح ✓', 'success');
   };

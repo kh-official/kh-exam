@@ -303,7 +303,8 @@ export default function AdminUsersTab() {
       users: { ...prev.users, [u.userKey]: { ...prev.users[u.userKey], deviceId: '', deviceUnlockedByAdmin: true } },
       auditLogs: [{ id: Date.now(), actor: 'KH', action: `فك قفل جهاز ${u.fullName}`, createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
     }), { immediate: true });
-    showToast(ok ? `تم فك قفل الجهاز لـ ${u.fullName} ✓` : 'تم التعديل محلياً — تأكد من الإنترنت', ok ? 'success' : 'warning');
+    broadcastLiveSignal('user_unlock_device', { userKey: u.userKey });
+    showToast(ok ? `تم فك قفل الجهاز لـ ${u.fullName} وإرسال التحديث فورياً ✓` : 'تم التعديل محلياً — تأكد من الإنترنت', ok ? 'success' : 'warning');
   };
 
   const toggleSuspend = (u) => {

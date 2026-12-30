@@ -514,7 +514,7 @@ export async function syncFromSupabase(currentState, forceRefresh = false, opts 
     try {
       const res = await withTimeout(
         supabase.from('app_state').select('data, rev, admin_rev').eq('id', 'main').maybeSingle(),
-        12000,
+        18000,
         'SYNC_MAIN_TIMEOUT'
       );
       row = res.data;
@@ -526,7 +526,7 @@ export async function syncFromSupabase(currentState, forceRefresh = false, opts 
     if (mainErr && /admin_rev|42703|column/i.test(String(mainErr.message || mainErr))) {
       const resFallback = await withTimeout(
         supabase.from('app_state').select('data, rev').eq('id', 'main').maybeSingle(),
-        12000,
+        18000,
         'SYNC_MAIN_FALLBACK_TIMEOUT'
       );
       row = resFallback.data;

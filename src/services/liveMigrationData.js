@@ -385,5 +385,5 @@ export const LIVE_MIGRATED_CONFIG = {
   "whatsappGroupUrl": "https://chat.whatsapp.com/CzJ7rStCLEF9whzlguXjj9?s=cl&p=a&iam=2",
   "whatsappAdminUrl": "https://wa.me/khairy.dev?s=t",
   "urgentBanner": "",
-  "registrationOpen": false
+  "registrationOpen": true
 };
