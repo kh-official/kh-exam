@@ -258,3 +258,90 @@ $$;
 grant execute on function public.kh_v5_check_pending_approval() to anon, authenticated;
 grant execute on function public.kh_v5_admin_patch(text, text, jsonb, text) to anon, authenticated;
 grant execute on function public.kh_v5_admin_commit(text, text, jsonb, text) to anon, authenticated;
+
+-- 12. Explicit SELECT Grants + PostgREST Schema Reload (prevents HTTP 401 on fresh projects)
+grant usage on schema public to anon, authenticated;
+grant select on public.app_state to anon, authenticated;
+notify pgrst, 'reload schema';
+
+-- 13. V6.0.3 Server-Side 1-Account-Per-Device Enforcement inside kh_v5_register_student
+create or replace function public.kh_v5_register_student(p_user jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  k text := lower(trim(coalesce(p_user->>'userKey', '')));
+  dev_id text := trim(coalesce(p_user->>'deviceId', ''));
+  cur_data jsonb;
+  cur_rev bigint;
+  next_rev bigint;
+  max_st int := 100;
+  u_rec record;
+  st_match text[];
+  final_st_id text;
+  safe_user jsonb;
+  next_users jsonb;
+  next_del jsonb;
+begin
+  if k = '' or k = 'kh' then
+    return jsonb_build_object('ok', false, 'error', 'INVALID_KEY');
+  end if;
+
+  select data, rev into cur_data, cur_rev from public.app_state where id = 'main' for update;
+  if cur_data is null then
+    return jsonb_build_object('ok', false, 'error', 'NO_STATE');
+  end if;
+
+  if (cur_data->'users') ? k then
+    return jsonb_build_object('ok', false, 'error', 'USERNAME_TAKEN');
+  end if;
+
+  if dev_id <> '' then
+    for u_rec in select key, value from jsonb_each(coalesce(cur_data->'users', '{}'::jsonb)) loop
+      if coalesce(u_rec.value->>'role', 'student') = 'student'
+         and coalesce(u_rec.value->>'deviceId', '') = dev_id then
+        return jsonb_build_object(
+          'ok', false,
+          'error', 'DEVICE_ALREADY_REGISTERED',
+          'hintUsername', coalesce(u_rec.value->>'username', u_rec.key),
+          'studentId', coalesce(u_rec.value->>'studentId', '')
+        );
+      end if;
+    end loop;
+  end if;
+
+  for u_rec in select value from jsonb_each(coalesce(cur_data->'users', '{}'::jsonb)) loop
+    st_match := regexp_match(coalesce(u_rec.value->>'studentId', ''), '^ST-(\d+)$');
+    if st_match is not null and (st_match[1])::int > max_st then
+      max_st := (st_match[1])::int;
+    end if;
+  end loop;
+  final_st_id := 'ST-' || (max_st + 1)::text;
+
+  safe_user := p_user || jsonb_build_object(
+    'userKey', k,
+    'role', 'student',
+    'studentId', final_st_id,
+    'deviceId', dev_id,
+    'permissions', '{}'::jsonb,
+    'allowedSubjects', '[]'::jsonb,
+    'suspended', false
+  );
+
+  insert into public.kh_users(user_key, data, deleted_at, updated_at)
+  values (k, safe_user, 0, now())
+  on conflict (user_key) do update set data = excluded.data, deleted_at = 0, updated_at = now();
+
+  next_users := coalesce(cur_data->'users', '{}'::jsonb) || jsonb_build_object(k, safe_user);
+  next_del := coalesce(cur_data->'deletedUsers', '{}'::jsonb) - k;
+  cur_data := jsonb_set(cur_data, '{users}', next_users, true);
+  cur_data := jsonb_set(cur_data, '{deletedUsers}', next_del, true);
+
+  next_rev := greatest((extract(epoch from now()) * 1000)::bigint, coalesce(cur_rev, 0) + 1);
+  update public.app_state set data = cur_data, rev = next_rev, updated_at = now() where id = 'main';
+
+  return jsonb_build_object('ok', true, 'studentId', final_st_id, 'rev', next_rev, 'user', safe_user);
+end;
+$$;

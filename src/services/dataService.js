@@ -1183,7 +1183,7 @@ export async function v5RegisterStudentAtomic(newUser) {
   try {
     const { data, error } = await supabase.rpc('kh_v5_register_student', { p_user: newUser });
     if (!error && data) {
-      if (data.rev) setKnownRev(Number(data.rev));
+      // V6.0.2 Fix: Do NOT prematurely bump _knownRev here before local state hydrates the new user!
       // V6.0.1 Ultra-Eco: NEVER broadcast state_rev on student registration (prevents 300-student Egress storm!)
       return data;
     }

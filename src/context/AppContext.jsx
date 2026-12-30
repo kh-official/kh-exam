@@ -6,6 +6,7 @@ import {
 import { isSupabaseConfigured, supabase } from '../services/supabaseClient';
 import { uid } from '../utils/crypto';
 import { isExamLiveBySchedule } from '../utils/formatters';
+import { getOrCreateDeviceId, findExistingDeviceAccount } from '../utils/deviceLock';
 import { shuffleQuestionsBlockAware } from '../utils/examShuffle';
 
 const AppContext = createContext(null);
@@ -338,6 +339,16 @@ export function AppProvider({ children }) {
           next = { ...cur, chat: { ...cur.chat, dmThreads: nextT, dmMsgs: nextM } };
         }
         holdIncomingSync(5500); stateRef.current = next; setState(next); saveLocalState(next);
+      })
+      .on('broadcast', { event: 'user_rename' }, ({ payload }) => {
+        if (!payload?.userKey || !payload?.fullName) return;
+        const cur = stateRef.current;
+        if (!cur.users?.[payload.userKey]) return;
+        const next = {
+          ...cur,
+          users: { ...cur.users, [payload.userKey]: { ...cur.users[payload.userKey], fullName: payload.fullName } }
+        };
+        holdIncomingSync(4500); stateRef.current = next; setState(next); saveLocalState(next);
       })
       .on('broadcast', { event: 'user_suspend' }, ({ payload }) => {
         if (!payload?.userKey) return;
@@ -862,6 +873,30 @@ export function AppProvider({ children }) {
       (n) => !n.targetUserKey || n.targetUserKey === currentUserKey || (isSuperAdmin && n.targetUserKey === 'kh')
     );
   }, [state.notifications, currentUserKey, isSuperAdmin]);
+
+  // V6.0.3 Ultra-Eco: One-time lifetime deviceId binding for legacy student accounts (0 repeat writes, skips admins/sandbox/admin-unlocked)
+  const boundDeviceOnceRef = useRef(new Set());
+  useEffect(() => {
+    if (!currentUserKey || !currentUser || currentUser.role !== 'student') return;
+    if (currentUser.deviceId || currentUser.deviceUnlockedByAdmin) return;
+    if (boundDeviceOnceRef.current.has(currentUserKey)) return;
+    const qaList = state.config?.qaSandboxUsers || [];
+    const khStudy = state.config?.khPersonalStudyUserKey || '';
+    if (qaList.includes(currentUserKey) || (khStudy && currentUserKey === khStudy)) return;
+    boundDeviceOnceRef.current.add(currentUserKey);
+    getOrCreateDeviceId().then((devId) => {
+      if (!devId) return;
+      const curUsers = stateRef.current?.users || {};
+      const liveU = curUsers[currentUserKey];
+      if (!liveU || liveU.deviceId || liveU.deviceUnlockedByAdmin) return;
+      if (findExistingDeviceAccount(curUsers, devId)) return;
+      updateState((prev) => {
+        const u = prev.users?.[currentUserKey];
+        if (!u || u.deviceId || u.deviceUnlockedByAdmin) return prev;
+        return { ...prev, users: { ...prev.users, [currentUserKey]: { ...u, deviceId: devId } } };
+      });
+    }).catch(() => {});
+  }, [currentUserKey, currentUser?.deviceId, currentUser?.deviceUnlockedByAdmin, currentUser?.role, updateState]);
 
   // V5.3: Auto-resync Web Push subscription on app load so tokens stay fresh across updates
   useEffect(() => {

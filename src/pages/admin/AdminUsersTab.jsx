@@ -1,6 +1,6 @@
 import { broadcastLiveSignal, purgeUserFromStateObj, purgeUserFromAutoBackup, deleteUserDataFromSupabase, nextUniqueStudentId } from '../../services/dataService';
 import React, { useState } from 'react';
-import { UserPlus, Ban, CheckCircle2, Eye, Shield, KeyRound, Trash2, ArrowUpCircle, ArrowDownCircle, Construction, UserCheck, UserX } from 'lucide-react';
+import { UserPlus, Ban, CheckCircle2, Eye, Shield, KeyRound, Trash2, ArrowUpCircle, ArrowDownCircle, Construction, UserCheck, UserX, Pencil, Smartphone } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import Modal from '../../components/common/Modal';
 import { sha256, gen6DigitCode, validateFullName, validateUsername, validateSubAdminUsername, checkPasswordStrength } from '../../utils/crypto';
@@ -46,6 +46,8 @@ export default function AdminUsersTab() {
   const [inspectUser, setInspectUser] = useState(null);
   const [permsUser, setPermsUser] = useState(null);
   const [resetPwUser, setResetPwUser] = useState(null);
+  const [renameUser, setRenameUser] = useState(null);
+  const [renameVal, setRenameVal] = useState('');
   const [resetPwVal, setResetPwVal] = useState('');
   const [genCodeModal, setGenCodeModal] = useState(null);
 
@@ -276,6 +278,32 @@ export default function AdminUsersTab() {
     }), { immediate: true });
     broadcastLiveSignal('role_change', { userKey: sameKey, role: 'student', permissions: {}, allowedSubjects: [] });
     showToast(`تم إرجاع ${u.fullName} إلى حساب طالب بنفس اسم المستخدم (@${u.username}) ✓`, 'info');
+  };
+
+  const saveAdminRename = async (e) => {
+    e.preventDefault();
+    if (!renameUser) return;
+    const clean = renameVal.trim().replace(/\s+/g, ' ');
+    if (clean.length < 3) return showToast('أدخل الاسم الجديد بشكل صحيح', 'error');
+    const ok = await updateState((prev) => ({
+      ...prev,
+      users: { ...prev.users, [renameUser.userKey]: { ...prev.users[renameUser.userKey], fullName: clean } },
+      auditLogs: [{ id: Date.now(), actor: 'KH', action: `تعديل اسم ${renameUser.fullName} إلى ${clean}`, createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
+    }), { immediate: true });
+    broadcastLiveSignal('user_rename', { userKey: renameUser.userKey, fullName: clean });
+    setRenameUser(null);
+    setRenameVal('');
+    showToast(ok ? `تم تعديل الاسم إلى «${clean}» بنجاح ✓` : 'تم التعديل محلياً — تأكد من الإنترنت', ok ? 'success' : 'warning');
+  };
+
+  const unlockUserDevice = async (u) => {
+    if (!window.confirm(`فك قفل الجهاز المرتبط بحساب «${u.fullName}» للسماح بإنشاء حساب آخر من نفس الجهاز؟`)) return;
+    const ok = await updateState((prev) => ({
+      ...prev,
+      users: { ...prev.users, [u.userKey]: { ...prev.users[u.userKey], deviceId: '', deviceUnlockedByAdmin: true } },
+      auditLogs: [{ id: Date.now(), actor: 'KH', action: `فك قفل جهاز ${u.fullName}`, createdAt: new Date().toISOString() }, ...(prev.auditLogs || [])].slice(0, 60)
+    }), { immediate: true });
+    showToast(ok ? `تم فك قفل الجهاز لـ ${u.fullName} ✓` : 'تم التعديل محلياً — تأكد من الإنترنت', ok ? 'success' : 'warning');
   };
 
   const toggleSuspend = (u) => {
@@ -692,6 +720,14 @@ export default function AdminUsersTab() {
                   <button type="button" onClick={() => setInspectUser(u)} className="px-3 py-1.5 rounded-xl bg-sky-500/15 text-sky-300 text-xs font-black inline-flex items-center gap-1">
                     <Eye className="w-3.5 h-3.5" /><span>التفاصيل</span>
                   </button>
+                  <button type="button" onClick={() => { setRenameUser(u); setRenameVal(u.fullName || ''); }} className="px-3 py-1.5 rounded-xl bg-indigo-500/15 text-indigo-300 text-xs font-black inline-flex items-center gap-1">
+                    <Pencil className="w-3.5 h-3.5" /><span>تعديل الاسم</span>
+                  </button>
+                  {isSuperAdmin && u.deviceId && (
+                    <button type="button" onClick={() => unlockUserDevice(u)} className="px-3 py-1.5 rounded-xl bg-teal-500/15 text-teal-300 text-xs font-black inline-flex items-center gap-1" title="فك قفل الجهاز">
+                      <Smartphone className="w-3.5 h-3.5" /><span>فك قفل الجهاز</span>
+                    </button>
+                  )}
                   {isSuperAdmin && u.role === 'student' && (
                     <button type="button" onClick={() => openPromoteModal(u)} className="px-3 py-1.5 rounded-xl bg-emerald-500/15 text-emerald-400 text-xs font-black inline-flex items-center gap-1">
                       <ArrowUpCircle className="w-3.5 h-3.5" /><span>ترقية لأدمن فرعي</span>
@@ -908,7 +944,18 @@ export default function AdminUsersTab() {
       </Modal>
 
       {/* Modal 4: Reset Password */}
-      <Modal open={Boolean(resetPwUser)} onClose={() => setResetPwUser(null)} title={`🔑 تغيير كلمة المرور — ${resetPwUser?.fullName || ''}`}>
+      {/* Modal: Admin Rename Any Student Account */}
+      <Modal open={Boolean(renameUser)} onClose={() => setRenameUser(null)} title={`✏️ تعديل اسم الحساب — ${renameUser?.studentId || ''}`}>
+        {renameUser && (
+          <form onSubmit={saveAdminRename} className="space-y-3 text-xs">
+            <div className="text-slate-400 font-bold">الاسم الحالي: <strong className="text-white">{renameUser.fullName}</strong> (<span className="font-latin">@{renameUser.username}</span>)</div>
+            <input value={renameVal} onChange={(e) => setRenameVal(e.target.value)} required placeholder="اكتب الاسم الصحيح الجديد..." className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] font-bold" />
+            <button type="submit" className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] font-black">حفظ الاسم الجديد ✓</button>
+          </form>
+        )}
+      </Modal>
+
+            <Modal open={Boolean(resetPwUser)} onClose={() => setResetPwUser(null)} title={`🔑 تغيير كلمة المرور — ${resetPwUser?.fullName || ''}`}>
         <form onSubmit={saveResetPw} className="space-y-3">
           <input type="text" dir="ltr" value={resetPwVal} onChange={(e) => setResetPwVal(e.target.value)} required placeholder="كلمة المرور الجديدة (6+ حروف إنجليزية وأرقام)" className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0d181c] border border-slate-200 dark:border-[#243d46] text-xs font-latin font-bold" />
           <button type="submit" className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">حفظ كلمة المرور الجديدة ✓</button>

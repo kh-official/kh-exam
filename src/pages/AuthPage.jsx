@@ -5,6 +5,7 @@ import { broadcastLiveSignal, purgeUserFromStateObj, nextUniqueStudentId, ensure
 import Modal from '../components/common/Modal';
 import { sha256, uid, gen6DigitCode, validateFullName, validateUsername, suggestUsernames, checkPasswordStrength, verifyWebAuthnBiometric } from '../utils/crypto';
 import { STUDENT_GROUP_OPTIONS, SECTION_NUMBERS } from '../utils/scheduleHelpers';
+import { getOrCreateDeviceId, maskUsernameHint, findExistingDeviceAccount } from '../utils/deviceLock';
 
 export default function AuthPage() {
   const { state, updateState, syncNow, activeTerm, login, showToast } = useApp();
@@ -34,6 +35,9 @@ export default function AuthPage() {
   const [subBioUser, setSubBioUser] = useState(null);
   const [khBioUser, setKhBioUser] = useState(null);
   const [remoteWait, setRemoteWait] = useState(null);
+  const [deviceId, setDeviceId] = useState('');
+  useEffect(() => { getOrCreateDeviceId().then(setDeviceId).catch(() => {}); }, []);
+  const deviceExistingAcc = useMemo(() => findExistingDeviceAccount(state.users, deviceId), [state.users, deviceId]);
 
   const quickBioUserKey = typeof localStorage !== 'undefined' ? localStorage.getItem('kh_bio_quick_user') : null;
   const quickBioCredId = quickBioUserKey && typeof localStorage !== 'undefined' ? localStorage.getItem(`kh_bio_${quickBioUserKey}`) : null;
@@ -183,15 +187,20 @@ export default function AuthPage() {
     if (tab === 'login') {
       setBusy(true);
       try {
-        // Always pull latest cloud state before checking credentials so cross-device password changes take effect immediately!
-        const freshState = await syncNow(false);
-        const usersMap = freshState?.users || state.users;
-        const rec = usersMap[key];
+        // Ultra-Eco Login: 90-byte rev check first; if user missing locally or server verifies newer password, pull slim main once!
+        let freshState = await syncNow(false);
+        let usersMap = freshState?.users || state.users;
+        let rec = usersMap[key];
         const hash = await sha256(password);
         const v5Res = await v5VerifyLogin(key, hash);
         if (v5Res && !v5Res.ok && v5Res.code === 'LOCKED') {
           const mins = Math.max(1, Math.ceil((v5Res.retry_sec || 60) / 60));
           return showToast(`⛔ تم قفل الحساب مؤقتاً من السيرفر للحماية — حاول بعد ${mins} دقيقة`, 'error');
+        }
+        if (!rec || (v5Res?.ok && rec.passwordHash !== hash)) {
+          freshState = await syncNow(true);
+          usersMap = freshState?.users || state.users;
+          rec = usersMap[key];
         }
         if (!rec) {
           return showToast('هذا الحساب غير موجود أو تم حذفه — يرجى إنشاء حساب جديد', 'error');
@@ -223,7 +232,7 @@ export default function AuthPage() {
       }
     } else {
       if (!state.config.registrationOpen) return showToast(state.config?.texts?.regClosedMsg || 'تسجيل الحسابات الجديدة مغلق حالياً من قِبل الإدارة.', 'warning');
-      if (!validateFullName(fullName)) return showToast('يرجى كتابة الاسم ثلاثياً بالعربية (3 كلمات على الأقل)', 'error');
+      if (!validateFullName(fullName)) return showToast('يرجى إدخال اسم ثلاثي حقيقي وصحيح باللغة العربية (بدون أرقام أو رموز أو ألفاظ غير لائقة)', 'error');
       if (!validateUsername(username)) {
         return showToast('اسم المستخدم غير صحيح — يجب أن يبدأ بحرف إنجليزي ويتكون من 4 أحرف على الأقل', 'error');
       }
@@ -235,12 +244,18 @@ export default function AuthPage() {
         if (!checkPasswordStrength(password)) return showToast('كلمة المرور يجب أن تكون 6 أحرف على الأقل وتحتوي على حروف إنجليزية وأرقام', 'error');
         if (password !== password2) return showToast('كلمتا المرور غير متطابقتين', 'error');
 
+        const activeDevId = deviceId || await getOrCreateDeviceId();
+        const existingOnDevice = findExistingDeviceAccount(usersMap, activeDevId);
+        if (existingOnDevice) {
+          return showToast(`⚠️ هذا الجهاز مسجّل به حساب بالفعل (${maskUsernameHint(existingOnDevice.username)} — ${existingOnDevice.studentId}). يُسمح بحساب واحد فقط لكل جهاز.`, 'error');
+        }
         const recCode = gen6DigitCode();
         const studentId = nextUniqueStudentId(usersMap, 'ST');
         const termSections = activeTerm?.id ? { [activeTerm.id]: { group: stuGroup, section: stuSection } } : {};
         const newUser = {
           userKey: key, username: username.trim(), fullName: fullName.trim().replace(/\s+/g, ' '),
           studentId, passwordHash: await sha256(password), recoveryHash: await sha256(recCode),
+          deviceId: activeDevId,
           role: 'student', track: activeTerm?.hasTracks ? track : 'general',
           termSections,
           permissions: {}, allowedSubjects: [], suspended: false, streakCount: 0, createdAt: new Date().toISOString()
@@ -249,14 +264,22 @@ export default function AuthPage() {
         if (v5Reg && !v5Reg.ok && v5Reg.error === 'USERNAME_TAKEN') {
           return showToast('اسم المستخدم مسجل مسبقاً — اختر أحد الاقتراحات المتاحة', 'error');
         }
+        if (v5Reg && !v5Reg.ok && v5Reg.error === 'DEVICE_ALREADY_REGISTERED') {
+          return showToast(`⚠️ هذا الجهاز مسجّل به حساب بالفعل (${maskUsernameHint(v5Reg.hintUsername)} — ${v5Reg.studentId || ''}). سجل دخول بحسابك.`, 'error');
+        }
         const finalUser = (v5Reg?.ok && v5Reg.user) ? v5Reg.user : newUser;
         const finalStId = (v5Reg?.ok && v5Reg.studentId) ? v5Reg.studentId : studentId;
+        const nextUsersMapForLogin = { ...(usersMap || {}), [key]: finalUser };
         if (v5Reg?.ok) {
-          await syncNow(false);
+          await updateState((prev) => {
+            const nextDel = { ...(prev.deletedUsers || {}) };
+            delete nextDel[key];
+            return { ...prev, deletedUsers: nextDel, users: { ...(prev.users || {}), [key]: finalUser } };
+          }, { localOnly: true });
         } else {
           await updateState((prev) => { const cleaned = purgeUserFromStateObj(prev, key, 0); const nextDel = { ...(cleaned.deletedUsers || {}) }; delete nextDel[key]; const nextUsers = ensureUniqueStudentIds({ ...cleaned.users, [key]: finalUser }); return { ...cleaned, deletedUsers: nextDel, users: nextUsers }; }, { immediate: true });
         }
-        setRecoveryModal({ key, fullName: finalUser.fullName, studentId: finalStId, recCode });
+        setRecoveryModal({ key, fullName: finalUser.fullName, studentId: finalStId, recCode, usersMap: nextUsersMapForLogin });
       } finally {
         setBusy(false);
       }
@@ -268,8 +291,12 @@ export default function AuthPage() {
     setRecoverBusy(true);
     try {
     const k = fUser.trim().toLowerCase();
-    const freshState = await syncNow(false);
-    const rec = (freshState?.users || state.users)[k];
+    let freshState = await syncNow(false);
+    let rec = (freshState?.users || state.users)[k];
+    if (!rec) {
+      freshState = await syncNow(true);
+      rec = (freshState?.users || state.users)[k];
+    }
     if (!rec) return showToast('اسم المستخدم غير موجود', 'error');
     if (!rec.recoveryHash || (await sha256(fCode.trim())) !== rec.recoveryHash) return showToast('رمز الاستعادة السداسي غير صحيح', 'error');
     if (!checkPasswordStrength(fNewPw)) return showToast('كلمة المرور الجديدة 6 أحرف على الأقل (حروف وأرقام)', 'error');
@@ -303,6 +330,20 @@ export default function AuthPage() {
             <div className="text-base sm:text-lg font-black text-kh-gold leading-relaxed">
               {state.config?.texts?.regClosedMsg || 'تسجيل الحسابات الجديدة مغلق حالياً من قِبل الإدارة.'}
             </div>
+          </div>
+        ) : tab === 'register' && deviceExistingAcc ? (
+          <div className="p-5 rounded-2xl bg-amber-500/15 border border-amber-500/45 text-center space-y-3 animate-fade">
+            <div className="text-sm font-black text-kh-gold">⚠️ هذا الجهاز مسجّل به حساب بالفعل</div>
+            <p className="text-xs font-bold text-slate-300 leading-relaxed">
+              يُسمح بإنشاء <strong>حساب واحد فقط لكل جهاز</strong>. تلميح حسابك المسجّل على هذا الهاتف:
+            </p>
+            <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0b1519] border border-kh-accent/40 text-xs font-black">
+              <span className="text-kh-accent font-latin" dir="ltr">@{maskUsernameHint(deviceExistingAcc.username)}</span>
+              <span className="text-kh-gold font-latin">({deviceExistingAcc.studentId})</span>
+            </div>
+            <button type="button" onClick={() => setTab('login')} className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-xs font-black">
+              الانتقال لتسجيل الدخول بحسابي ←
+            </button>
           </div>
         ) : (
         <form onSubmit={handleSubmit} className="space-y-3.5">
@@ -416,8 +457,12 @@ export default function AuthPage() {
                 try {
                   const savedCredId = localStorage.getItem(`kh_bio_${quickBioUser.userKey}`);
                   await verifyWebAuthnBiometric(savedCredId);
-                  const freshState = await syncNow(false);
-                  const liveUser = freshState?.users?.[quickBioUser.userKey];
+                  let freshState = await syncNow(false);
+                  let liveUser = freshState?.users?.[quickBioUser.userKey];
+                  if (!liveUser) {
+                    freshState = await syncNow(true);
+                    liveUser = freshState?.users?.[quickBioUser.userKey];
+                  }
                   if (!liveUser) {
                     try { localStorage.removeItem(`kh_bio_${quickBioUser.userKey}`); } catch {}
                     return showToast('هذا الحساب غير موجود أو تم حذفه — يرجى إنشاء حساب جديد', 'error');
@@ -657,7 +702,7 @@ export default function AuthPage() {
               <div className="text-3xl font-black font-latin tracking-widest text-kh-accent">{recoveryModal.recCode}</div>
               <button type="button" onClick={() => { navigator.clipboard?.writeText(String(recoveryModal.recCode)); showToast('تم نسخ رمز الاستعادة إلى الحافظة ✓', 'success'); }} className="mt-2.5 px-4 py-1.5 rounded-xl bg-kh-accent/20 hover:bg-kh-accent hover:text-[#0c171b] text-kh-accent text-xs font-black transition">📋 نسخ الرمز السداسي</button>
             </div>
-            <button type="button" onClick={() => { const k = recoveryModal.key; setRecoveryModal(null); login(k); }} className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-sm font-black">حفظت الرمز — دخول للمنصة ←</button>
+            <button type="button" onClick={() => { const k = recoveryModal.key; const uMap = recoveryModal.usersMap; setRecoveryModal(null); login(k, uMap); }} className="w-full py-2.5 rounded-xl bg-kh-accent text-[#0c171b] text-sm font-black">حفظت الرمز — دخول للمنصة ←</button>
           </div>
         </div>
       )}

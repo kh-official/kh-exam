@@ -28,10 +28,55 @@ export function uid(prefix = 'id') {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-// Triple Arabic Name (3 words minimum)
+// V6.0.3 Strict Real Human Arabic Name Validator (blocks profanity, sentences, English/numbers, gibberish)
+const BANNED_NAME_SUBSTRINGS = [
+  'شرموط', 'عرص', 'خول', 'متناك', 'لبوه', 'قحب', 'منيوك', 'نيك', 'فشخ', 'طيز', 'زب', 'كس ام', 'كسم',
+  'وسخ', 'زفت', 'حيوان', 'حمار', 'كلب', 'غبي', 'اهبل', 'عبيط', 'مجنون', 'تافه', 'حقير', 'سافل',
+  'هنجيب', 'ونلم', 'ونركب', 'نركب', 'مدرسها', 'هيا و', 'يا عم', 'يا ابن', 'ابن ال', 'بنت ال',
+  'تست', 'تجرب', 'اختبار', 'مجهول', 'هاكر', 'هكر', 'ادمن', 'مستخدم', 'بلا بلا', 'اي حاجه', 'مفيش'
+];
+const BANNED_NAME_EXACT_WORDS = new Set([
+  'اسم', 'طالب', 'طالبه', 'حساب', 'بدون', 'شخص', 'فلان', 'علان', 'كلام', 'حاجه', 'بتاع', 'بتاعت',
+  'انا', 'انت', 'انتي', 'هو', 'هي', 'هيا', 'احنا', 'هم', 'ده', 'دي', 'دول', 'اللي', 'الي', 'علشان', 'عشان',
+  'عايز', 'عاوزه', 'محتاج', 'مش', 'ليه', 'ازاي', 'كده', 'اوي', 'جدا', 'خالص', 'بس', 'ولا', 'مع', 'في', 'من', 'على', 'علي', 'عن', 'الى'
+]);
+
+function normalizeArForNameCheck(str) {
+  return String(str || '')
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '') // strip tashkeel & tatweel
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .trim();
+}
+
+export function validateRealHumanName(name) {
+  const raw = String(name || '').replace(/[\u064B-\u065F\u0670\u0640]/g, '').trim().replace(/\s+/g, ' ');
+  if (!raw) return false;
+  // Must be pure Arabic letters and spaces only (no English, digits, emojis, or punctuation)
+  if (!/^[\u0621-\u064A\s]+$/.test(raw)) return false;
+  const parts = raw.split(' ').filter(Boolean);
+  // Real Arabic full name: 3 to 5 words, each word 2..16 letters
+  if (parts.length < 3 || parts.length > 5) return false;
+  if (!parts.every((p) => p.length >= 2 && p.length <= 16)) return false;
+
+  const normFull = normalizeArForNameCheck(raw);
+  const normParts = normFull.split(' ');
+  // Block 3+ repeated consecutive characters like "اااا" or "هههه"
+  if (/(.)\1{2,}/.test(normFull.replace(/\s+/g, ''))) return false;
+  // Block identical repeated triple words like "محمد محمد محمد"
+  if (new Set(normParts).size < 2) return false;
+  // Block profanity / troll phrases / fake placeholders
+  if (BANNED_NAME_SUBSTRINGS.some((bad) => normFull.includes(bad))) return false;
+  // Allow "علي" (very common real Egyptian name Ali!) — only block non-name particles/slang
+  for (const w of normParts) {
+    if (w !== 'علي' && BANNED_NAME_EXACT_WORDS.has(w)) return false;
+  }
+  return true;
+}
+
 export function validateFullName(name) {
-  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
-  return parts.length >= 3 && parts.every((p) => p.length >= 2);
+  return validateRealHumanName(name);
 }
 
 // Student Username: English letters/numbers/underscore, minimum 4 chars (Super Admin = 2 "KH", Sub-Admin = 3)
