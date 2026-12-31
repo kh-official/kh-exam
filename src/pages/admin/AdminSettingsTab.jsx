@@ -2,6 +2,7 @@ import { broadcastLiveSignal } from '../../services/dataService';
 import React, { useState, useEffect } from 'react';
 import { SlidersHorizontal, Download, Upload, ShieldAlert, RotateCcw } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { idbGet, idbSet } from '../../utils/idbCache';
 import { formatArabicDate } from '../../utils/formatters';
 
 const DEFAULT_TEXTS = {
@@ -142,29 +143,33 @@ export default function AdminSettingsTab() {
     showToast('تمت استعادة النصوص الافتراضية — اضغط «حفظ النصوص» للتطبيق', 'info');
   };
 
-  const [autoBackupDate, setAutoBackupDate] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('kh_exam_auto_backup_latest') || 'null')?.savedAt || ''; } catch { return ''; }
-  });
+  const [autoBackupDate, setAutoBackupDate] = useState('');
 
-  // Passive automatic daily safety snapshot in browser storage (zero cloud impact)
+  // Passive automatic daily safety snapshot in IndexedDB (zero localStorage quota impact, zero cloud impact)
   useEffect(() => {
     if (!isSuperAdmin || !state?.config) return;
-    try {
-      const today = new Date().toISOString().slice(0, 10);
-      const cur = JSON.parse(localStorage.getItem('kh_exam_auto_backup_latest') || 'null');
-      if (!cur || (cur.savedAt || '').slice(0, 10) !== today) {
-        const snap = { savedAt: new Date().toISOString(), data: state };
-        localStorage.setItem('kh_exam_auto_backup_latest', JSON.stringify(snap));
-        setAutoBackupDate(snap.savedAt);
-      }
-    } catch {}
+    let alive = true;
+    (async () => {
+      try {
+        const today = new Date().toISOString().slice(0, 10);
+        const cur = await idbGet('auto_backup_latest');
+        if (!cur || (cur.savedAt || '').slice(0, 10) !== today) {
+          const snap = { savedAt: new Date().toISOString(), data: state };
+          await idbSet('auto_backup_latest', snap);
+          if (alive) setAutoBackupDate(snap.savedAt);
+        } else if (alive) {
+          setAutoBackupDate(cur.savedAt || '');
+        }
+      } catch {}
+    })();
+    return () => { alive = false; };
   }, [isSuperAdmin]);
 
-  const restoreAutoBackup = () => {
+  const restoreAutoBackup = async () => {
     try {
-      const snap = JSON.parse(localStorage.getItem('kh_exam_auto_backup_latest') || 'null');
+      const snap = await idbGet('auto_backup_latest');
       if (!snap?.data?.config) return showToast('لا توجد نسخة تلقائية محفوظة بعد', 'warning');
-      updateState(() => snap.data, { immediate: true });
+      updateState(() => snap.data, { immediate: true, fullRestore: true });
       showToast('تمت استعادة آخر نسخة احتياطية تلقائية بنجاح ✓', 'success');
     } catch {
       showToast('تعذر قراءة النسخة التلقائية', 'error');

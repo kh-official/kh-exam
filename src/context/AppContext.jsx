@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
-  loadLocalState, saveLocalState, loadSessionUserKey, saveSessionUserKey,
+  loadLocalState, loadLocalStateAsync, saveLocalState, isCacheEngineReady, loadSessionUserKey, saveSessionUserKey,
   syncFromSupabase, checkCloudRevAndSync, getKnownRev, pushStateToSupabase, pushNotificationToSupabase, pushAttemptToSupabase, isCloudPushBusy, holdIncomingSync, setLiveBroadcastChannel, broadcastLiveSignal, purgeUserFromStateObj, purgeUserFromAutoBackup, subscribeCloudSyncState, sendNativePhoneNotification, checkV5ShieldHealth, subscribeV5Shield, v5SubmitAttemptAtomic, subscribeDeviceToWebPush, unsubscribeDeviceFromWebPush, triggerClosedAppWebPush
 } from '../services/dataService';
 import { isSupabaseConfigured, supabase } from '../services/supabaseClient';
@@ -77,6 +77,7 @@ export function AppProvider({ children }) {
   const [state, setState] = useState(() => loadLocalState());
   const stateRef = useRef(state);
   stateRef.current = state;
+  const idbHydratedRef = useRef(false);
 
   const [currentUserKey, setCurrentUserKey] = useState(() => loadSessionUserKey());
   const initialNav = useMemo(() => loadNavState(), []);
@@ -179,7 +180,7 @@ export function AppProvider({ children }) {
 
   const syncNow = useCallback(async (forceRefresh = false, opts = {}) => {
     if (!isSupabaseConfigured || !supabase) return stateRef.current;
-    const hasWarmCache = Boolean(getKnownRev() && stateRef.current?.config && (stateRef.current?.subjects || []).length > 0);
+    const hasWarmCache = Boolean(idbHydratedRef.current && isCacheEngineReady() && getKnownRev() && stateRef.current?.config && (stateRef.current?.subjects || []).length > 0);
     const { synced, state: next } = (!forceRefresh && hasWarmCache)
       ? await checkCloudRevAndSync(stateRef.current, { includeStudentRev: true, ...opts })
       : await syncFromSupabase(stateRef.current, forceRefresh, opts);
@@ -197,18 +198,28 @@ export function AppProvider({ children }) {
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
     checkV5ShieldHealth();
-    // V5.11 Smart Boot Sync: if localStorage already has valid state & rev, check 20-byte rev first (0 MB Egress on reload!)
-    const hasWarmCache = Boolean(getKnownRev() && stateRef.current?.config && (stateRef.current?.subjects || []).length > 0);
-    const bootSyncPromise = hasWarmCache
-      ? checkCloudRevAndSync(stateRef.current)
-      : syncFromSupabase(stateRef.current, true);
-    bootSyncPromise.then(({ synced, state: next }) => {
+    // V6.0.7 Titanium Boot Sync: Hydrate full state from IndexedDB (~10ms) first, then check 20-byte rev (0 KB Egress on reload!)
+    let bootCancelled = false;
+    (async () => {
+      const { fromCache, state: cachedState } = await loadLocalStateAsync();
+      if (bootCancelled) return;
+      if (fromCache) {
+        idbHydratedRef.current = true;
+        stateRef.current = cachedState;
+        setState(cachedState);
+      }
+      const hasWarmCache = Boolean(fromCache && isCacheEngineReady() && getKnownRev() && cachedState?.config && (cachedState?.subjects || []).length > 0);
+      const { synced, state: next } = hasWarmCache
+        ? await checkCloudRevAndSync(cachedState)
+        : await syncFromSupabase(stateRef.current, true, { forceExams: true });
+      if (bootCancelled) return;
       if (synced) {
+        idbHydratedRef.current = true;
         stateRef.current = next;
         setState(next);
       }
       setCloudMode('supabase');
-    });
+    })();
 
     let revSyncTimer = null;
     let lastFullRevSyncAt = 0;
@@ -624,6 +635,7 @@ export function AppProvider({ children }) {
       });
     }, 60000);
     return () => {
+      bootCancelled = true;
       if (revSyncTimer) clearTimeout(revSyncTimer);
       clearInterval(pollTimer);
       window.removeEventListener('focus', triggerSmartSync);
@@ -843,12 +855,18 @@ export function AppProvider({ children }) {
   }, [currentUserKey, updateState]);
 
   const recordExamAttempt = useCallback((att) => {
+    // V6.0.7 Lean Storage (~95% smaller attempts & mistakes in Supabase; 100% backward compatible!)
+    const isRealExam = Boolean(att.examId && att.examId !== 'mistake_bank' && att.examId !== 'bookmarks_bank');
+    const { wrongQuestions: _stripWrongQs, ...leanAtt } = att;
     updateState((prev) => {
       const nextMistakes = { ...(prev.mistakes || {}) };
       const myM = [...(nextMistakes[att.userKey] || [])];
       (att.wrongQuestions || []).forEach((wq) => {
         if (!myM.some((x) => x.examId === att.examId && x.qIdx === wq.qIdx)) {
-          myM.unshift({ id: uid('mis'), examId: att.examId, examTitle: att.examTitle, ...wq });
+          const leanMistake = isRealExam
+            ? { id: uid('mis'), examId: att.examId, examTitle: att.examTitle, subjectId: wq.subjectId || att.subjectId || '', chapterId: wq.chapterId || att.chapterId || '', qIdx: wq.qIdx, origIdx: wq.origIdx ?? wq.qIdx }
+            : { id: uid('mis'), examId: att.examId, examTitle: att.examTitle, ...wq };
+          myM.unshift(leanMistake);
         }
       });
       nextMistakes[att.userKey] = myM.slice(0, 150);
@@ -856,13 +874,13 @@ export function AppProvider({ children }) {
       delete nextDrafts[`${att.userKey}__${att.examId}`];
       return {
         ...prev,
-        attempts: [{ ...att, _pendingSync: true }, ...(prev.attempts || [])],
+        attempts: [{ ...leanAtt, _pendingSync: true }, ...(prev.attempts || [])],
         mistakes: nextMistakes,
         drafts: nextDrafts
       };
     }, { localOnly: true });
-    pushAttemptToSupabase(att);
-    Promise.resolve(v5SubmitAttemptAtomic(att.userKey, att, stateRef.current?.mistakes?.[att.userKey] || null)).then((ok) => {
+    pushAttemptToSupabase(leanAtt);
+    Promise.resolve(v5SubmitAttemptAtomic(att.userKey, leanAtt, stateRef.current?.mistakes?.[att.userKey] || null)).then((ok) => {
       if (!ok) {
         // V6.0.6 Fortress: Keep _pendingSync: true so next online sync retries v5SubmitAttemptAtomic cleanly (0 wasted student_patch writes!)
         return;

@@ -2,13 +2,38 @@ import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { createInitialSeed } from './seedData';
 import { INITIAL_QUESTION_BANK_EXAMS } from './questionBank';
 import { LIVE_MIGRATED_SUBJECTS, LIVE_MIGRATED_LESSONS, LIVE_MIGRATED_CONFIG } from './liveMigrationData';
+import { idbGet, idbSet } from '../utils/idbCache';
 
 const STORAGE_KEY = 'kh_exam_pro_v3_state';
 const SESSION_KEY = 'kh_exam_pro_v3_session';
 const REV_STORAGE_KEY = 'kh_exam_pro_v3_rev';
 const ADMIN_REV_STORAGE_KEY = 'kh_exam_pro_v3_admin_rev';
 const EXAMS_REV_STORAGE_KEY = 'kh_exam_pro_v3_exams_rev';
+const CACHE_ENGINE_VER_KEY = 'kh_exam_cache_ver';
+const CACHE_ENGINE_VER = 'v607_idb';
 const LIVE_MIGRATION_VERSION = 2;
+
+export function isCacheEngineReady() {
+  try { return localStorage.getItem(CACHE_ENGINE_VER_KEY) === CACHE_ENGINE_VER; } catch { return false; }
+}
+
+function markCacheEngineReady() {
+  try { localStorage.setItem(CACHE_ENGINE_VER_KEY, CACHE_ENGINE_VER); } catch {}
+}
+
+// V6.0.7 Self-Healing Migration: Clear legacy bloated localStorage blobs & stale trapped revs ONCE so every device auto-heals to IndexedDB!
+(() => {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (localStorage.getItem(CACHE_ENGINE_VER_KEY) !== CACHE_ENGINE_VER) {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem('kh_exam_auto_backup_latest');
+      localStorage.removeItem(REV_STORAGE_KEY);
+      localStorage.removeItem(ADMIN_REV_STORAGE_KEY);
+      localStorage.removeItem(EXAMS_REV_STORAGE_KEY);
+    }
+  } catch {}
+})();
 
 function ensureAll8Terms(state, seed) {
   const existingTerms = Array.isArray(state?.config?.terms) ? state.config.terms : [];
@@ -100,29 +125,37 @@ function mergeUsersPreservingNewerPasswords(baseUsers = {}, incomingUsers = {}) 
 }
 
 export function loadLocalState() {
-  const seed = createInitialSeed();
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
-      return seed;
-    }
-    const parsed = JSON.parse(raw);
-    const merged = ensureAll8Terms({ ...seed, ...parsed }, seed);
-    if (!_lastCloudSnapshot) _lastCloudSnapshot = merged;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-    return merged;
-  } catch {
-    return seed;
-  }
+  // Synchronous boot returns lightweight seed; AppContext immediately hydrates full cached state from IndexedDB (~5-15ms) via loadLocalStateAsync()
+  return createInitialSeed();
 }
 
-export function saveLocalState(state) {
+export async function loadLocalStateAsync() {
+  const seed = createInitialSeed();
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    if (!isCacheEngineReady()) return { fromCache: false, state: seed };
+    const cached = await idbGet('state');
+    if (cached && cached.config && Array.isArray(cached.subjects) && cached.subjects.length > 0 && Array.isArray(cached.exams) && cached.exams.length > 0) {
+      const merged = ensureAll8Terms({ ...seed, ...cached }, seed);
+      if (!_lastCloudSnapshot) _lastCloudSnapshot = merged;
+      return { fromCache: true, state: merged };
+    }
+  } catch {}
+  return { fromCache: false, state: seed };
+}
+
+export async function saveLocalState(state) {
+  if (!state) return false;
+  try {
+    // Always store full state in IndexedDB (hundreds of MB capacity, ZERO 5MB localStorage QuotaExceededError!)
+    const ok = await idbSet('state', state);
+    if (ok) {
+      try { localStorage.removeItem(STORAGE_KEY); } catch {}
+      return true;
+    }
   } catch (err) {
-    console.warn('LocalStorage quota warning:', err);
+    console.warn('IndexedDB cache warning:', err);
   }
+  return false;
 }
 
 export function loadSessionUserKey() {
@@ -337,6 +370,8 @@ async function _flushPushQueue() {
       let error = null;
       let rev = Math.max(Date.now(), cloudRev + 1, _knownRev + 1);
       let shouldBroadcastRev = false;
+      let pushedAdminRev = 0;
+      let pushedExamsRev = 0;
 
       if (_v5ShieldActive) {
         const sUser = sKey ? (finalPayload.users?.[sKey] || payload.users?.[sKey]) : null;
@@ -367,8 +402,8 @@ async function _flushPushQueue() {
             if (!patchErr && patchRes?.ok) {
               handledByDelta = true;
               if (patchRes.rev) rev = Number(patchRes.rev);
-              if (patchRes.admin_rev) setKnownAdminRev(Number(patchRes.admin_rev));
-              if (patchRes.exams_rev) setKnownExamsRev(Number(patchRes.exams_rev));
+              if (patchRes.admin_rev) pushedAdminRev = Number(patchRes.admin_rev);
+              if (patchRes.exams_rev) pushedExamsRev = Number(patchRes.exams_rev);
               // Ultra-Eco: only broadcast state_rev if heavy exams changed (small patches already use 300-byte live broadcasts!)
               shouldBroadcastRev = Object.prototype.hasOwnProperty.call(effectiveDelta, 'exams');
             } else {
@@ -401,8 +436,8 @@ async function _flushPushQueue() {
             if (rpcErr || !rpcRes?.ok) error = rpcErr || new Error(rpcRes?.error || 'ADMIN_COMMIT_FAILED');
             else {
               if (rpcRes.rev) rev = Number(rpcRes.rev);
-              if (rpcRes.admin_rev) setKnownAdminRev(Number(rpcRes.admin_rev));
-              if (rpcRes.exams_rev) setKnownExamsRev(Number(rpcRes.exams_rev));
+              if (rpcRes.admin_rev) pushedAdminRev = Number(rpcRes.admin_rev);
+              if (rpcRes.exams_rev) pushedExamsRev = Number(rpcRes.exams_rev);
               shouldBroadcastRev = true;
             }
             }
@@ -494,8 +529,17 @@ async function _flushPushQueue() {
       }
       if (!error) {
         _lastCloudSnapshot = finalPayload;
-        setKnownRev(rev);
-        saveLocalState(finalPayload);
+        const cachedOk = await saveLocalState(finalPayload);
+        if (cachedOk) {
+          markCacheEngineReady();
+          setKnownRev(rev);
+          if (pushedAdminRev) setKnownAdminRev(pushedAdminRev);
+          if (pushedExamsRev) setKnownExamsRev(pushedExamsRev);
+        } else {
+          _knownRev = rev;
+          if (pushedAdminRev) _knownAdminRev = pushedAdminRev;
+          if (pushedExamsRev) _knownExamsRev = pushedExamsRev;
+        }
       }
       if (error) throw error;
       ok = true;
@@ -586,8 +630,9 @@ export async function syncFromSupabase(currentState, forceRefresh = false, opts 
     const remoteRev = Number(row.rev || 0);
     const remoteAdminRev = Number(row.admin_rev || 0);
 
-    // V6.0.1 Ultra-Eco Exams Bank Hydration:
-    // Check 20-byte `exams_bank` rev; ONLY download the ~1.86 MB exams array if exams actually changed or local cache is empty!
+    // V6.0.7 Titanium Exams Bank Hydration:
+    // Check 20-byte `exams_bank` rev; ONLY download exams array if exams changed, cache not yet migrated, or local cache is empty!
+    let fetchedExamsRev = 0;
     let resolvedExams = Array.isArray(row.data.exams) && row.data.exams.length > 0 ? row.data.exams : null;
     if (!resolvedExams) {
       let bankMeta = null;
@@ -603,18 +648,18 @@ export async function syncFromSupabase(currentState, forceRefresh = false, opts 
       const remoteExamsRev = Number(bankMeta?.rev || 0);
       const hasLocalExams = Array.isArray(currentState?.exams) && currentState.exams.length > 0;
       const needExamsFetch = Boolean(
-        opts?.forceExams || !hasLocalExams || (remoteExamsRev > 0 && remoteExamsRev !== _knownExamsRev)
+        opts?.forceExams || !isCacheEngineReady() || !hasLocalExams || (remoteExamsRev > 0 && remoteExamsRev !== _knownExamsRev)
       );
 
       if (needExamsFetch && bankMeta) {
         const bankRes = await withTimeout(
           supabase.from('app_state').select('data, rev').eq('id', 'exams_bank').maybeSingle(),
-          20000,
+          25000,
           'EXAMS_BANK_TIMEOUT'
         );
         if (!bankRes.error && Array.isArray(bankRes.data?.data?.exams)) {
           resolvedExams = bankRes.data.data.exams;
-          if (bankRes.data.rev) setKnownExamsRev(Number(bankRes.data.rev));
+          if (bankRes.data.rev) fetchedExamsRev = Number(bankRes.data.rev);
         }
       }
       if (!resolvedExams && hasLocalExams) {
@@ -664,9 +709,17 @@ export async function syncFromSupabase(currentState, forceRefresh = false, opts 
     mergedRaw = applyDeletedUsersTombstones(mergedRaw, mergedRaw.deletedUsers || {});
     mergedRaw.users = ensureUniqueStudentIds(mergedRaw.users);
     _lastCloudSnapshot = mergedRaw;
-    if (remoteRev) setKnownRev(remoteRev);
-    if (remoteAdminRev) setKnownAdminRev(remoteAdminRev);
-    saveLocalState(mergedRaw);
+    const cachedOk = await saveLocalState(mergedRaw);
+    if (cachedOk) {
+      markCacheEngineReady();
+      if (remoteRev) setKnownRev(remoteRev);
+      if (remoteAdminRev) setKnownAdminRev(remoteAdminRev);
+      if (fetchedExamsRev) setKnownExamsRev(fetchedExamsRev);
+    } else {
+      if (remoteRev) _knownRev = remoteRev;
+      if (remoteAdminRev) _knownAdminRev = remoteAdminRev;
+      if (fetchedExamsRev) _knownExamsRev = fetchedExamsRev;
+    }
     return { synced: true, state: mergedRaw };
   } catch (err) {
     console.warn('Supabase sync error (using local cache):', err);
@@ -738,9 +791,14 @@ export async function checkCloudRevAndSync(currentState, opts = {}) {
       );
       if (!bankRes.error && Array.isArray(bankRes.data?.data?.exams) && !isCloudPushBusy()) {
         const next = { ...currentState, exams: bankRes.data.data.exams };
-        if (bankRes.data.rev) setKnownExamsRev(Number(bankRes.data.rev));
         _lastCloudSnapshot = next;
-        saveLocalState(next);
+        const cachedOk = await saveLocalState(next);
+        if (cachedOk) {
+          markCacheEngineReady();
+          if (bankRes.data.rev) setKnownExamsRev(Number(bankRes.data.rev));
+        } else if (bankRes.data.rev) {
+          _knownExamsRev = Number(bankRes.data.rev);
+        }
         return { synced: true, state: next };
       }
       return { synced: false, state: currentState };
@@ -831,15 +889,13 @@ export function purgeUserFromStateObj(obj, userKey, deletedAt = Date.now()) {
   };
 }
 
-export function purgeUserFromAutoBackup(userKey) {
+export async function purgeUserFromAutoBackup(userKey) {
   if (!userKey) return;
   try {
-    const raw = localStorage.getItem('kh_exam_auto_backup_latest');
-    if (!raw) return;
-    const snap = JSON.parse(raw);
+    const snap = await idbGet('auto_backup_latest');
     if (!snap?.data) return;
     snap.data = purgeUserFromStateObj(snap.data, userKey);
-    localStorage.setItem('kh_exam_auto_backup_latest', JSON.stringify(snap));
+    await idbSet('auto_backup_latest', snap);
   } catch {}
 }
 

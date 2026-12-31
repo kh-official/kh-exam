@@ -49,10 +49,20 @@ export default function ProfilePage() {
       else if (det.category === 'exam') resolvedChap = '__comp__';
     }
     if (!resolvedChap) resolvedChap = '__comp__';
-    return { ...item, examId: item.examId || ex?.id || '', subjectId: subId, chapterId: resolvedChap };
+    // V6.0.7 Lean Mistake Hydration: resolve full question text/options/explanation live from exams_bank when stored as pointer
+    const qIndex = typeof item.origIdx === 'number' ? item.origIdx : (typeof item.qIdx === 'number' ? item.qIdx : -1);
+    const liveQ = (ex && qIndex >= 0 && Array.isArray(ex.questions)) ? ex.questions[qIndex] : null;
+    const hydrated = liveQ ? {
+      q: item.q || liveQ.q,
+      passage: item.passage || liveQ.passage || '',
+      options: (Array.isArray(item.options) && item.options.length) ? item.options : liveQ.options,
+      correct: typeof item.correct === 'number' ? item.correct : liveQ.correct,
+      explanation: item.explanation || liveQ.explanation || ''
+    } : {};
+    return { ...item, ...hydrated, examId: item.examId || ex?.id || '', subjectId: subId, chapterId: resolvedChap };
   };
-  const myMistakes = (state.mistakes?.[currentUserKey] || []).map(enrichItem);
-  const myBookmarks = (state.bookmarks?.[currentUserKey] || []).map(enrichItem);
+  const myMistakes = (state.mistakes?.[currentUserKey] || []).map(enrichItem).filter((m) => Boolean(m?.q));
+  const myBookmarks = (state.bookmarks?.[currentUserKey] || []).map(enrichItem).filter((b) => Boolean(b?.q));
 
   const mistakeSubjects = (state.subjects || []).filter((s) => myMistakes.some((m) => m.subjectId === s.id));
   const selectedMistakeSub = mistakeSubjects.find((s) => s.id === mistakeSubId);
