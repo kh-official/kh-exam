@@ -1,5 +1,5 @@
 // KH EXAM Service Worker v48 — Network-First (Never traps stale cache, enables true Standalone App & Notifications)
-const CACHE_NAME = 'kh-exam-v604';
+const CACHE_NAME = 'kh-exam-v606';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -18,6 +18,11 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = req.url || '';
   if (url.includes('supabase.co') || url.includes('googleapis.com')) return;
+  // V6.0.6 Zero-Cache-Stall: Never serve stale cached HTML documents!
+  if (req.mode === 'navigate' || url.endsWith('.html') || url.endsWith('/kh-exam/') || url.endsWith('/kh-exam')) {
+    event.respondWith(fetch(req, { cache: 'no-store' }).catch(() => caches.match(req)));
+    return;
+  }
   event.respondWith(
     fetch(req)
       .then((res) => {

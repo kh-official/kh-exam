@@ -16,7 +16,7 @@ const DEFAULT_TEXTS = {
 };
 
 export default function AdminSettingsTab() {
-  const { state, updateState, isSuperAdmin, showToast } = useApp();
+  const { state, updateState, syncNow, isSuperAdmin, showToast } = useApp();
   const texts = { ...DEFAULT_TEXTS, ...(state.config?.texts || {}) };
 
   const [platformName, setPlatformName] = useState(state.config?.platformName || texts.platformName);
@@ -171,15 +171,17 @@ export default function AdminSettingsTab() {
     }
   };
 
-  const exportFullBackup = () => {
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+  const exportFullBackup = async () => {
+    showToast('⏳ جاري سحب أحدث نسخة مباشرة من قاعدة البيانات (Supabase)...', 'info');
+    const liveServerState = (typeof syncNow === 'function' ? await syncNow(true, { forceExams: true }) : null) || state;
+    const blob = new Blob([JSON.stringify(liveServerState, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `kh_exam_backup_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast('تم تحميل النسخة الاحتياطية الكاملة (JSON) ✓', 'success');
+    showToast('تم تحميل النسخة الاحتياطية الكاملة مباشرة من السيرفر (JSON) ✓', 'success');
   };
 
   const importFullBackup = (e) => {
@@ -190,7 +192,7 @@ export default function AdminSettingsTab() {
       try {
         const parsed = JSON.parse(String(reader.result || ''));
         if (!parsed.config || !parsed.subjects) throw new Error('Invalid backup');
-        updateState(() => parsed);
+        updateState(() => parsed, { immediate: true, fullRestore: true });
         showToast('تم استعادة النسخة الاحتياطية بالكامل بنجاح ✓', 'success');
       } catch {
         showToast('ملف النسخة الاحتياطية غير صالح', 'error');

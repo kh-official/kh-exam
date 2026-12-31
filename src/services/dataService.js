@@ -171,6 +171,7 @@ let _knownExamsRev = (() => {
 })();
 let _pushInFlight = false;
 let _queuedState = null;
+let _queuedFullRestore = false;
 let _queuedResolvers = [];
 let _syncHoldUntil = 0;
 let _cloudSyncStatus = 'idle'; // idle | saving | saved | error
@@ -263,8 +264,10 @@ async function _flushPushQueue() {
   if (_pushInFlight) return;
   while (_queuedState) {
     const payload = _queuedState;
+    const isFullRestoreFlag = _queuedFullRestore;
     const resolvers = _queuedResolvers;
     _queuedState = null;
+    _queuedFullRestore = false;
     _queuedResolvers = [];
     _pushInFlight = true;
     emitCloudSyncStatus('saving');
@@ -291,6 +294,12 @@ async function _flushPushQueue() {
       const touchesHeavyExams = deltaKeys.includes('exams');
       const canZeroPrefetchDelta = Boolean(isAdm && _v5ShieldActive && rawDelta && deltaKeys.length > 0 && !touchesConcurrentStudentKeys && !touchesHeavyExams);
 
+      // V6.0.5 Ironclad Exam Isolation:
+      // Determine accurately whether THIS specific admin action intentionally modified `exams` (vs config/users/schedules).
+      // If `_lastCloudSnapshot` is null (e.g. fresh full JSON restore), treat as explicit full commit.
+      const isExplicitFullRestore = Boolean(isAdm && (isFullRestoreFlag || !_lastCloudSnapshot));
+      const adminChangedExams = Boolean(isExplicitFullRestore || touchesHeavyExams);
+
       const needsPreFetch = !_v5ShieldActive || (isAdm && !canZeroPrefetchDelta) || !sKey || !localUser;
       if (needsPreFetch) {
         try {
@@ -300,10 +309,27 @@ async function _flushPushQueue() {
             'PREFETCH_TIMEOUT'
           );
           if (latestRow?.data?.config) {
-            serverSnapshot = latestRow.data;
-            _lastCloudSnapshot = latestRow.data;
+            let hydratedRemote = latestRow.data;
+            // If exams live in `exams_bank`, hydrate them ONLY when this action actually modifies exams (0 KB wasted otherwise!)
+            if (adminChangedExams && (!Array.isArray(hydratedRemote.exams) || hydratedRemote.exams.length === 0)) {
+              try {
+                const { data: bankRow } = await withTimeout(
+                  supabase.from('app_state').select('data, rev').eq('id', 'exams_bank').maybeSingle(),
+                  15000,
+                  'PREFETCH_EXAMS_TIMEOUT'
+                );
+                if (Array.isArray(bankRow?.data?.exams)) {
+                  hydratedRemote = { ...hydratedRemote, exams: bankRow.data.exams };
+                }
+              } catch {}
+            }
+            serverSnapshot = hydratedRemote;
             cloudRev = Number(latestRow.rev || 0);
-            finalPayload = mergeStateBeforeCloudPush(latestRow.data, payload);
+            finalPayload = mergeStateBeforeCloudPush(hydratedRemote, payload);
+            // Keep existing local exams in _lastCloudSnapshot if we didn't fetch exams_bank
+            _lastCloudSnapshot = Array.isArray(hydratedRemote.exams)
+              ? hydratedRemote
+              : { ...hydratedRemote, exams: _lastCloudSnapshot?.exams || payload.exams || [] };
           }
         } catch {}
       }
@@ -316,10 +342,14 @@ async function _flushPushQueue() {
         const sUser = sKey ? (finalPayload.users?.[sKey] || payload.users?.[sKey]) : null;
         const authPwHash = serverSnapshot?.users?.[sKey]?.passwordHash || _lastCloudSnapshot?.users?.[sKey]?.passwordHash || sUser?.passwordHash || '';
         if (isAdm && authPwHash) {
-          // V6.0.1 Ultra-Eco: kh_v5_admin_patch routes `exams` directly into `exams_bank` without touching `main`!
+          // V6.0.5 Ironclad Delta Guard:
+          // NEVER allow `exams` to slip into `effectiveDelta` unless THIS admin action intentionally modified `exams`!
           const effectiveDelta = canZeroPrefetchDelta
             ? rawDelta
             : (serverSnapshot ? computeAdminDeltaPatch(serverSnapshot, finalPayload) : null);
+          if (effectiveDelta && !adminChangedExams) {
+            delete effectiveDelta.exams;
+          }
           const useFastDeltaPatch = Boolean(effectiveDelta && Object.keys(effectiveDelta).length > 0);
 
           let handledByDelta = false;
@@ -353,6 +383,10 @@ async function _flushPushQueue() {
           }
 
           if (!handledByDelta) {
+            // V6.0.6 Fortress Guard: NEVER blindly overwrite Supabase with stale local state if pre-fetch failed!
+            if (needsPreFetch && !serverSnapshot && !isExplicitFullRestore) {
+              error = new Error('PREFETCH_REQUIRED_ABORTED_TO_PROTECT_CLOUD');
+            } else {
             const { drafts: _stripDrafts, ...cloudCommitPayload } = finalPayload;
             const { data: rpcRes, error: rpcErr } = await withTimeout(
               supabase.rpc('kh_v5_admin_commit', {
@@ -370,6 +404,7 @@ async function _flushPushQueue() {
               if (rpcRes.admin_rev) setKnownAdminRev(Number(rpcRes.admin_rev));
               if (rpcRes.exams_rev) setKnownExamsRev(Number(rpcRes.exams_rev));
               shouldBroadcastRev = true;
+            }
             }
           }
         } else if (sKey && sUser) {
@@ -477,7 +512,7 @@ async function _flushPushQueue() {
   }
 }
 
-export function pushStateToSupabase(nextState, immediate = false) {
+export function pushStateToSupabase(nextState, immediate = false, fullRestore = false) {
   if (!isSupabaseConfigured || !supabase || !nextState) return Promise.resolve(false);
   // Immediately lock background polls on the very first millisecond of a user click
   _syncHoldUntil = Date.now() + 4000;
@@ -489,6 +524,7 @@ export function pushStateToSupabase(nextState, immediate = false) {
 
   return new Promise((resolve) => {
     _queuedState = nextState;
+    if (fullRestore) _queuedFullRestore = true;
     _queuedResolvers.push(resolve);
 
     if (immediate) {
@@ -573,7 +609,7 @@ export async function syncFromSupabase(currentState, forceRefresh = false, opts 
       if (needExamsFetch && bankMeta) {
         const bankRes = await withTimeout(
           supabase.from('app_state').select('data, rev').eq('id', 'exams_bank').maybeSingle(),
-          15000,
+          20000,
           'EXAMS_BANK_TIMEOUT'
         );
         if (!bankRes.error && Array.isArray(bankRes.data?.data?.exams)) {
@@ -623,28 +659,10 @@ export async function syncFromSupabase(currentState, forceRefresh = false, opts 
         }
       }
     }
-    // Auto-Rescue: if localStorage holds valid non-deleted student account(s) lost in an earlier overwrite, rescue them cleanly!
-    let rescuedCount = 0;
-    const allDeleted = mergeDeletedTombstones(currentState?.deletedUsers, mergedRaw.deletedUsers);
-    if (currentState?.users) {
-      Object.entries(currentState.users).forEach(([k, lu]) => {
-        if (!lu || k === 'kh' || mergedRaw.users?.[k]) return;
-        const delTs = Number(allDeleted[k] || 0);
-        const createdTs = new Date(lu.createdAt || 0).getTime() || 0;
-        if (!delTs || createdTs > delTs) {
-          mergedRaw.users = { ...(mergedRaw.users || {}), [k]: lu };
-          rescuedCount += 1;
-        }
-      });
-    }
-    if (!forceRefresh && currentState?.users) {
-      mergedRaw.users = mergeUsersPreservingNewerPasswords(currentState.users, mergedRaw.users);
-    }
-    mergedRaw = applyDeletedUsersTombstones(mergedRaw, { ...(currentState?.deletedUsers || {}), __lessons: currentState?.deletedLessonIds || {}, __exams: currentState?.deletedExamIds || {}, __dms: currentState?.deletedDmThreadIds || {} });
+    // V6.0.5 Cloud-Authoritative Lock:
+    // Supabase is the 100% single source of truth. Stale browser caches NEVER auto-rescue or auto-push old data back to the cloud!
+    mergedRaw = applyDeletedUsersTombstones(mergedRaw, mergedRaw.deletedUsers || {});
     mergedRaw.users = ensureUniqueStudentIds(mergedRaw.users);
-    if (rescuedCount > 0 && !isCloudPushBusy()) {
-      setTimeout(() => { pushStateToSupabase(mergedRaw, false); }, 900);
-    }
     _lastCloudSnapshot = mergedRaw;
     if (remoteRev) setKnownRev(remoteRev);
     if (remoteAdminRev) setKnownAdminRev(remoteAdminRev);
@@ -715,7 +733,7 @@ export async function checkCloudRevAndSync(currentState, opts = {}) {
     if (!mainNeedsSync && examsNeedSync) {
       const bankRes = await withTimeout(
         supabase.from('app_state').select('data, rev').eq('id', 'exams_bank').maybeSingle(),
-        15000,
+        20000,
         'EXAMS_ONLY_TIMEOUT'
       );
       if (!bankRes.error && Array.isArray(bankRes.data?.data?.exams) && !isCloudPushBusy()) {

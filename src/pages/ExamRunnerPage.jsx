@@ -40,6 +40,11 @@ export default function ExamRunnerPage() {
   }, [submittedResult, mode]);
 
   useEffect(() => {
+    try { sessionStorage.setItem('kh_in_active_exam', submittedResult ? '0' : '1'); } catch {}
+    return () => { try { sessionStorage.setItem('kh_in_active_exam', '0'); } catch {} };
+  }, [submittedResult]);
+
+  useEffect(() => {
     if (submittedResult || !currentUserKey || isTestMode) return;
     updateState((prev) => ({
       ...prev,

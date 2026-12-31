@@ -646,13 +646,14 @@ export function AppProvider({ children }) {
   const updateState = useCallback((updater, options = {}) => {
     const immediate = Boolean(options?.immediate);
     const localOnly = Boolean(options?.localOnly);
+    const fullRestore = Boolean(options?.fullRestore);
     const prev = stateRef.current;
     const next = typeof updater === 'function' ? updater(prev) : updater;
     stateRef.current = next;
     setState(next);
     saveLocalState(next);
     if (localOnly) return Promise.resolve(true);
-    return pushStateToSupabase(next, immediate);
+    return pushStateToSupabase(next, immediate, fullRestore);
   }, []);
 
   // Automatic Scheduled-Exam Publisher + One-Time Student Notification (Fix #12)
@@ -863,8 +864,7 @@ export function AppProvider({ children }) {
     pushAttemptToSupabase(att);
     Promise.resolve(v5SubmitAttemptAtomic(att.userKey, att, stateRef.current?.mistakes?.[att.userKey] || null)).then((ok) => {
       if (!ok) {
-        // Fallback ONLY if V5 Shield RPC is unavailable
-        pushStateToSupabase(stateRef.current, true);
+        // V6.0.6 Fortress: Keep _pendingSync: true so next online sync retries v5SubmitAttemptAtomic cleanly (0 wasted student_patch writes!)
         return;
       }
       const cur = stateRef.current;
