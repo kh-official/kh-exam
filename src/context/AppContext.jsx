@@ -78,6 +78,7 @@ export function AppProvider({ children }) {
   const stateRef = useRef(state);
   stateRef.current = state;
   const idbHydratedRef = useRef(false);
+  const [bootReady, setBootReady] = useState(false);
 
   const [currentUserKey, setCurrentUserKey] = useState(() => loadSessionUserKey());
   const initialNav = useMemo(() => loadNavState(), []);
@@ -196,29 +197,44 @@ export function AppProvider({ children }) {
   const [v5ShieldActive, setV5ShieldActive] = useState(false);
   useEffect(() => subscribeV5Shield(setV5ShieldActive), []);
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) return;
+    if (!isSupabaseConfigured || !supabase) {
+      loadLocalStateAsync().then(({ fromCache, state: cachedState }) => {
+        if (fromCache) {
+          idbHydratedRef.current = true;
+          stateRef.current = cachedState;
+          setState(cachedState);
+        }
+        setBootReady(true);
+      }).catch(() => setBootReady(true));
+      return;
+    }
     checkV5ShieldHealth();
-    // V6.0.7 Titanium Boot Sync: Hydrate full state from IndexedDB (~10ms) first, then check 20-byte rev (0 KB Egress on reload!)
+    // V6.0.8 Titanium Boot Sync: Hydrate full state from IndexedDB (~10ms) BEFORE validating session or rendering UI (0 KB Egress + zero logout on refresh!)
     let bootCancelled = false;
     (async () => {
-      const { fromCache, state: cachedState } = await loadLocalStateAsync();
-      if (bootCancelled) return;
-      if (fromCache) {
-        idbHydratedRef.current = true;
-        stateRef.current = cachedState;
-        setState(cachedState);
+      try {
+        const { fromCache, state: cachedState } = await loadLocalStateAsync();
+        if (bootCancelled) return;
+        if (fromCache) {
+          idbHydratedRef.current = true;
+          stateRef.current = cachedState;
+          setState(cachedState);
+          setBootReady(true);
+        }
+        const hasWarmCache = Boolean(fromCache && isCacheEngineReady() && getKnownRev() && cachedState?.config && (cachedState?.subjects || []).length > 0);
+        const { synced, state: next } = hasWarmCache
+          ? await checkCloudRevAndSync(cachedState)
+          : await syncFromSupabase(stateRef.current, true, { forceExams: true });
+        if (bootCancelled) return;
+        if (synced) {
+          idbHydratedRef.current = true;
+          stateRef.current = next;
+          setState(next);
+        }
+        setCloudMode('supabase');
+      } finally {
+        if (!bootCancelled) setBootReady(true);
       }
-      const hasWarmCache = Boolean(fromCache && isCacheEngineReady() && getKnownRev() && cachedState?.config && (cachedState?.subjects || []).length > 0);
-      const { synced, state: next } = hasWarmCache
-        ? await checkCloudRevAndSync(cachedState)
-        : await syncFromSupabase(stateRef.current, true, { forceExams: true });
-      if (bootCancelled) return;
-      if (synced) {
-        idbHydratedRef.current = true;
-        stateRef.current = next;
-        setState(next);
-      }
-      setCloudMode('supabase');
     })();
 
     let revSyncTimer = null;
@@ -712,12 +728,13 @@ export function AppProvider({ children }) {
 
   // Immediately log out if the active account was deleted on another device
   useEffect(() => {
+    if (!bootReady) return; // V6.0.8: NEVER wipe a student's saved session before IndexedDB/Supabase finishes hydrating state.users!
     if (currentUserKey && !state.users?.[currentUserKey]) {
       saveSessionUserKey(null);
       setCurrentUserKey(null);
       try { localStorage.removeItem(`kh_bio_${currentUserKey}`); } catch {}
     }
-  }, [currentUserKey, state.users]);
+  }, [bootReady, currentUserKey, state.users]);
 
   // Immediately kick demoted Sub-Admins out of Admin Dashboard back to Student Home
   useEffect(() => {
@@ -1011,7 +1028,7 @@ export function AppProvider({ children }) {
   }, [returnTarget, openSubject]);
 
   const value = {
-    state, updateState, syncNow, currentUserKey, currentUser, isSuperAdmin, isAdmin,
+    state, bootReady, updateState, syncNow, currentUserKey, currentUser, isSuperAdmin, isAdmin,
     activeTerm, activeTermSubjects, activeTermSubjectIds,
     view, setView, activeSubjectId, setActiveSubjectId, activeLessonId, setActiveLessonId,
     activeExamSession, setActiveExamSession, adminTab, setAdminTab, returnTarget, goBackFromPreview,

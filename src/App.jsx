@@ -21,7 +21,7 @@ import ProfilePage from './pages/ProfilePage';
 import AdminLayout from './pages/admin/AdminLayout';
 
 export default function App() {
-  const { state, updateState, currentUser, currentUserKey, isAdmin, isSuperAdmin, activeTerm, view, toast, showToast, logout } = useApp();
+  const { state, bootReady, updateState, currentUser, currentUserKey, isAdmin, isSuperAdmin, activeTerm, view, toast, showToast, logout } = useApp();
   const [pickGroup, setPickGroup] = useState('A');
   const [pickSection, setPickSection] = useState('1');
   const [pickTrack, setPickTrack] = useState('accounting');
@@ -143,7 +143,12 @@ export default function App() {
 
   return (
     <>
-      {!currentUser ? (
+      {!bootReady ? (
+        <div className="min-h-screen flex flex-col items-center justify-center p-6 bg-[#0b161a] text-white gap-4">
+          <div className="w-11 h-11 rounded-full border-4 border-kh-accent/30 border-t-kh-accent animate-spin" />
+          <div className="text-sm font-black tracking-wide text-slate-300">KH EXAM — جاري التحميل...</div>
+        </div>
+      ) : !currentUser ? (
         <AuthPage />
       ) : currentUser?.suspended && currentUser.role !== 'super_admin' ? (
         <div className="min-h-screen flex items-center justify-center p-6 bg-gradient-to-br from-[#081115] via-[#1c0f15] to-[#081115] text-white">
